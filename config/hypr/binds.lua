@@ -14,7 +14,7 @@ hl.bind(mod .. " + bracketright", hl.dsp.exec_cmd("~/.local/bin/ryu-wall --next"
 hl.bind(mod .. " + bracketleft", hl.dsp.exec_cmd("~/.local/bin/ryu-wall --prev")) -- @ previous wallpaper
 hl.bind(mod .. " + SHIFT + W", hl.dsp.exec_cmd("~/.local/bin/wifi-menu")) -- @ wifi menu
 hl.bind(mod .. " + V",      hl.dsp.exec_cmd("cliphist list | rofi -dmenu | cliphist decode | wl-copy")) -- @ clipboard history
-hl.bind(mod .. " + L",      hl.dsp.exec_cmd("hyprlock")) -- @ lock
+hl.bind(mod .. " + L",      hl.dsp.exec_cmd("~/.local/bin/ryu-lock")) -- @ lock
 hl.bind(mod .. " + slash",  hl.dsp.exec_cmd("~/.local/bin/ryu-keys")) -- @ this cheat sheet
 hl.bind(mod .. " + X",      hl.dsp.exec_cmd("~/.local/bin/ryu-center")) -- @ control center
 hl.bind(mod .. " + N",      hl.dsp.exec_cmd("~/.local/bin/nightlight")) -- @ night light

@@ -8,4 +8,5 @@ if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
 fi
 git pull --ff-only || exit 1
 ./theme/apply.sh
+[ -d "${XDG_DATA_HOME:-$HOME/.local/share}/qylock/.git" ] && "$REPO/bin/ryu-qylock" update
 "$REPO/bin/ryu-doctor"

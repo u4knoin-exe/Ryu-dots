@@ -48,7 +48,7 @@ A Hyprland rice written in Lua, themed from one palette file, restorable on any 
 | **Bar** | Waybar, flat and full width |
 | **Launcher** | Rofi, square and blurred |
 | **Terminal** | Kitty with Iosevka Nerd Font, glass opacity |
-| **Lock / idle** | Hyprlock (clock and a line) + Hypridle |
+| **Lock / idle** | Hyprlock (clock and a line) or any of 40+ [qylock](https://github.com/Darkkal44/qylock) lockscreens; one `ryu-lock` for Super+L, idle and the power menu. Hypridle |
 | **Notifications** | Dunst |
 | **Prompt** | Starship |
 | **Night light** | hyprsunset, warm from 19:00 to 06:30 |
@@ -60,7 +60,7 @@ A Hyprland rice written in Lua, themed from one palette file, restorable on any 
 | **Control center** | `ryu-center`: wifi, bluetooth, night light, DND, volume, animations, layout, theme (`Super + X`, or right-click the clock) |
 | **Cheat sheet** | `ryu-keys`: searchable list of every keybind, built from the comments in `binds.lua` (`Super + /`) |
 | **Layouts** | dwindle or Niri-style scrolling (`Super + Shift + L`) |
-| **Login screen** | `ryu-sddm`: matching SDDM theme (preview first, one command to undo) |
+| **Login screen** | `ryu-sddm`: matching SDDM theme, or any qylock login theme via `ryu-qylock sddm` (preview first, one command to undo) |
 | **Animations** | `ryu-anim`: snappy, smooth or off, plus an optional slow spinning border |
 | **Power menu** | `ryu-power`: lock, logout, suspend, reboot, shutdown |
 | **Wi-Fi** | `wifi-menu`: Rofi picker on top of NetworkManager |
@@ -84,7 +84,7 @@ The installer backs up your old configs (`~/ryu-backup-*.tar.gz`), moves old fol
 | Arch / CachyOS / EndeavourOS | pacman + AUR (paru built if missing) | fully supported |
 | Fedora | dnf + COPR `solopasha/hyprland` | best effort, failures are listed |
 | Debian / Ubuntu | apt | Hyprland 0.55+ usually needs a separate install |
-| NixOS / other | skipped | configs still deploy |
+| NixOS / other | skipped | configs still deploy; NixOS prints the packages to add |
 
 <details>
 <summary><b>Extras and flags</b></summary>
@@ -95,7 +95,9 @@ The installer backs up your old configs (`~/ryu-backup-*.tar.gz`), moves old fol
 | `--spotify` | Spotify, then Spicetify + Marketplace (log into Spotify once, then `ryu-spicetify`) |
 | `--flatpak` | Flatpak + Flathub |
 | `--sddm` | Ryu login screen (preview first; never part of `--all`) |
-| `--all` / `--no-extras` | all extras / none |
+| `--qylock[=theme]` | qylock lockscreen (Quickshell). Fetches only the theme you pick; hyprlock stays as fallback |
+| `--qylock-sddm` | a qylock theme as the login screen (never part of `--all`) |
+| `--all` / `--no-extras` | all extras (includes `--qylock`, not the login screens) / none |
 | `--yes` | no questions |
 | `--dry-run` | print what would happen |
 | `--no-pkgs` / `--no-backup` | skip packages / backup |
@@ -182,6 +184,26 @@ ryu-sddm install      # needs sudo, takes effect at next login screen
 ryu-sddm remove       # undo
 ```
 
+## Lockscreens (qylock)
+
+[#lockscreens-qylock](#lockscreens-qylock)
+
+[qylock](https://github.com/Darkkal44/qylock) is a collection of 40+ Quickshell lockscreens and SDDM login themes (NieR, Material You, pixel art, Genshin, osu!, Clockwork and more). Ryu-dots does not copy it (1.3 GB, GPL-3.0). `ryu-qylock` fetches it on demand and downloads only the themes you pick.
+
+```
+./install.sh --qylock                  # or: ./install.sh --qylock=nier-automata
+ryu-qylock pick                        # choose a theme (rofi), applies at the next lock
+ryu-qylock list                        # everything available upstream
+ryu-qylock opt terraria background_mode=time   # theme options, kept across updates
+ryu-qylock font nier-automata ~/Downloads/'FOT-Rodin Pro DB.otf'   # fonts upstream cannot bundle
+ryu-qylock sddm material-you-dark      # same theme on the login screen (sudo)
+ryu-qylock sddm-remove                 # undo
+ryu-qylock backend hyprlock            # go back to hyprlock
+ryu-qylock update                      # also runs from ryu-update
+```
+
+`Super + L`, idle and the power menu all call `ryu-lock`. If the qylock lockscreen fails to start, hyprlock takes over, so the session is never left unlocked or stuck. qylock themes have their own colors and do not follow `theme/palette.env`. Needs Quickshell (not in the Debian/Ubuntu repos). On KDE Plasma only the login screen part works.
+
 ## Make it yours
 
 ```sh
@@ -203,7 +225,7 @@ Ryu-dots
 │   └── check.sh        lint templates and palettes
 ├── config/             -> ~/.config   (hypr, waybar, kitty, rofi, dunst, gtk, qt6ct, btop, fastfetch, zathura, cava, lazygit, spicetify, starship)
 ├── home/               -> ~
-├── bin/                -> ~/.local/bin (ryu-session, ryu-wall, ryu-theme, ryu-perf, ryu-doctor, ryu-bench, ryu-update, ryu-center, ryu-keys, ryu-layout, ryu-sddm, ryu-power, ryu-anim, ryu-osd, ryu-rec, wifi-menu, nightlight, ryu-spicetify, ryu-shot)
+├── bin/                -> ~/.local/bin (ryu-session, ryu-wall, ryu-theme, ryu-perf, ryu-doctor, ryu-bench, ryu-update, ryu-center, ryu-keys, ryu-layout, ryu-sddm, ryu-power, ryu-lock, ryu-qylock, ryu-anim, ryu-osd, ryu-rec, wifi-menu, nightlight, ryu-spicetify, ryu-shot)
 ├── wallpapers/         your wallpapers
 └── assets/             avatar + README previews
 ```
@@ -253,6 +275,8 @@ ryu-update            # git pull, re-render, health check
 - **Blur missing on bar or launcher:** check layer names with `hyprctl layers`.
 - **Two bars or old styling:** the installer moves old folders to `~/.config/<name>.old-*`; check that nothing else autostarts a bar.
 - **Lockscreen preview:** run `hyprlock` inside the session.
+- **qylock lockscreen shows hyprlock instead:** `ryu-doctor` (lock section) says what is missing. Run `ryu-lock` from a terminal to see the error. Videos need the GStreamer plugins and `qt6-multimedia-ffmpeg`.
+- **qylock login screen not applied:** `/etc/sddm.conf` with its own `Current=` overrides conf.d, so delete that line. Virtual keyboard popping up: set `InputMethod=` (empty) under `[General]` in `/etc/sddm.conf.d/virtualkeyboard.conf`.
 - **Workspace numbers in Waybar:** they are small custom buttons (`ryu-ws`, fed by `ryu-ws-events`) because Waybar's own workspace module cannot click-switch under Hyprland's Lua config in 0.15.0. They need `socat`; `ryu-doctor` checks it.
 - **Admin prompts do nothing:** check `systemctl --user status hyprpolkitagent`.
 - **GTK app still light:** restart the app; libadwaita reads settings at launch.

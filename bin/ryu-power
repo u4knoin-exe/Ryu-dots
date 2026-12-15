@@ -15,7 +15,7 @@ choice=$(printf '%s\n' \
   "   shutdown" | menu "power")
 
 case "$choice" in
-  *lock)     hyprlock ;;
+  *lock)     "$HOME/.local/bin/ryu-lock" ;;
   *logout)   confirm "logout?"   && { command -v hyprshutdown >/dev/null 2>&1 && hyprshutdown || hyprctl dispatch 'hl.dsp.exit()'; } ;;
   *suspend)  systemctl suspend ;;
   *reboot)   confirm "reboot?"   && systemctl reboot ;;

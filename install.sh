@@ -3,7 +3,8 @@
 #   ./install.sh                         interactive
 #   ./install.sh --yes --all             everything, no questions (distro-hop mode)
 #   ./install.sh --dry-run               preview only, changes nothing
-#   ./install.sh --brave --spotify --flatpak --sddm   pick extras (--all excludes --sddm)
+#   ./install.sh --brave --spotify --flatpak --sddm   pick extras (--all excludes the login screens)
+#   ./install.sh --qylock[=theme] --qylock-sddm       qylock lockscreen (Quickshell) / qylock login screen
 #   ./install.sh --no-pkgs | --no-backup | --no-extras | --uninstall
 set -Eeuo pipefail
 
@@ -12,13 +13,13 @@ CONF="${XDG_CONFIG_HOME:-$HOME/.config}"
 OSREL="${RYU_OS_RELEASE:-/etc/os-release}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 YES=0; DRY=0; DO_PKGS=1; DO_BACKUP=1; UNINSTALL=0
-BRAVE=ask; SPOTIFY=ask; FLATPAK=ask; SDDM=ask
+BRAVE=ask; SPOTIFY=ask; FLATPAK=ask; SDDM=ask; QYLOCK=ask; QYLOCK_SDDM=ask; QYLOCK_THEME=""
 STEP=0; TOTAL=6
 MANAGED_DIRS=(hypr waybar kitty rofi dunst)
 SHARED_DIRS=(gtk-3.0 gtk-4.0 btop fastfetch qt6ct zathura cava lazygit spicetify)   # backed up, never moved aside (they hold user data)
 MIN_HYPR="0.55.0"
 FAMILY=unknown; DISTRO_NAME="unknown"
-AUR_HELPER=""; MISSING=()
+AUR_HELPER=""; MISSING=(); NIX_HINT=0
 
 # ---------- package lists ----------
 PKGS_ARCH=(hyprland hyprlock hypridle hyprsunset xdg-desktop-portal-hyprland
@@ -71,7 +72,7 @@ banner() {
   if [ "$DRY" -eq 1 ]; then warn "dry-run: nothing will be changed"; fi
   return 0
 }
-usage() { sed -n '2,7p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0; }
+usage() { sed -n '2,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0; }
 
 trap 'printf "\n  %s✘%s failed at line %s. Backups (if any): ~/ryu-backup-*.tar.gz\n" "$RED" "$R" "$LINENO" >&2' ERR
 
@@ -84,9 +85,12 @@ for a in "$@"; do
     --brave) BRAVE=yes ;;
     --spotify) SPOTIFY=yes ;;
     --sddm) SDDM=yes ;;
+    --qylock) QYLOCK=yes ;;
+    --qylock=*) QYLOCK=yes; QYLOCK_THEME="${a#*=}" ;;
+    --qylock-sddm) QYLOCK_SDDM=yes ;;
     --flatpak) FLATPAK=yes ;;
-    --all) BRAVE=yes; SPOTIFY=yes; FLATPAK=yes ;;
-    --no-extras) BRAVE=no; SPOTIFY=no; FLATPAK=no; SDDM=no ;;
+    --all) BRAVE=yes; SPOTIFY=yes; FLATPAK=yes; QYLOCK=yes ;;
+    --no-extras) BRAVE=no; SPOTIFY=no; FLATPAK=no; SDDM=no; QYLOCK=no; QYLOCK_SDDM=no ;;
     --uninstall) UNINSTALL=1 ;;
     -h|--help) usage ;;
     *) die "unknown option: $a (try --help)" ;;
@@ -141,6 +145,7 @@ do_uninstall() {
   else
     info "no backup restored. Moved-aside folders look like ~/.config/<name>.old-*"
   fi
+  info "qylock data is left alone (~/.local/share/qylock, ~/.config/qylock, ~/.config/ryu/lock). Remove it if you do not want it."
   exit 0
 }
 [ "$UNINSTALL" -eq 1 ] && do_uninstall
@@ -212,10 +217,12 @@ detect_family
 case "$FAMILY" in
   arch|fedora) ok "distro: $DISTRO_NAME  (family: $FAMILY)" ;;
   debian) ok "distro: $DISTRO_NAME  (family: debian)"; warn "Hyprland 0.55+ is usually not in Debian/Ubuntu repos. Install it separately." ;;
-  nix) warn "NixOS: packages must come from your Nix config. Configs will still deploy."; DO_PKGS=0 ;;
+  nix) warn "NixOS: packages must come from your Nix config. Configs will still deploy."; DO_PKGS=0; NIX_HINT=1 ;;
   *) warn "unknown distro: packages skipped, configs will still deploy"; DO_PKGS=0 ;;
 esac
-if [ "$DO_PKGS" -eq 1 ]; then command -v sudo >/dev/null 2>&1 || die "sudo is required for packages"; fi
+if [ "$DO_PKGS" -eq 1 ] && ! command -v sudo >/dev/null 2>&1; then
+  if [ "$DRY" -eq 1 ]; then warn "sudo not found (a real run needs it for packages)"; else die "sudo is required for packages"; fi
+fi
 
 # ---------- 2 core packages ----------
 step "Core packages"
@@ -319,6 +326,61 @@ install_sddm() {
   if ask "install the Ryu SDDM theme? (undo anytime: ryu-sddm remove)"; then "$REPO/bin/ryu-sddm" install; fi
   return 0
 }
+qylock_deps() { # $1 = also need quickshell (lockscreen); the SDDM themes only need the Qt6 parts
+  case "$FAMILY" in
+    arch) arch_install git fzf qt6-declarative qt6-5compat qt6-svg qt6-multimedia qt6-multimedia-ffmpeg \
+            gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly ${1:+quickshell} ;;
+    fedora)
+      if [ -n "${1:-}" ]; then
+        run sudo dnf install -y dnf-plugins-core
+        run sudo dnf copr enable -y errornointernet/quickshell
+      fi
+      best_effort_install git fzf qt6-qtdeclarative qt6-qt5compat qt6-qtsvg qt6-qtmultimedia \
+        gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugins-ugly-free ${1:+quickshell} ;;
+    debian) if [ -n "${1:-}" ]; then
+              warn "quickshell is not packaged for Debian/Ubuntu. Build it (quickshell.org), then run: ryu-qylock setup"; MISSING+=(quickshell)
+            fi
+            best_effort_install git fzf qml6-module-qtquick-controls qml6-module-qt5compat-graphicaleffects qml6-module-qtmultimedia \
+              gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly ;;
+  esac
+  return 0
+}
+install_qylock() { # lockscreen: Super+L, idle and the power menu use it through ryu-lock; hyprlock stays as fallback
+  chmod +x "$REPO/bin/ryu-qylock" "$REPO/bin/ryu-lock"
+  qylock_deps yes
+  if [ "$DRY" -eq 1 ]; then info "(would fetch qylock and run: ryu-qylock setup ${QYLOCK_THEME:-})"; return 0; fi
+  if [ "$FAMILY" = debian ] && ! command -v quickshell >/dev/null 2>&1; then return 0; fi
+  if "$REPO/bin/ryu-qylock" setup ${QYLOCK_THEME:+"$QYLOCK_THEME"}; then ok "qylock lockscreen installed (change theme: ryu-qylock pick)"
+  else warn "qylock setup failed. Run later: ryu-qylock setup"; fi
+  return 0
+}
+install_qylock_sddm() {
+  if ! command -v sddm >/dev/null 2>&1; then warn "SDDM is not installed: qylock login screen skipped"; return 0; fi
+  chmod +x "$REPO/bin/ryu-qylock"
+  qylock_deps ""
+  if [ "$DRY" -eq 1 ]; then info "(would run: ryu-qylock sddm ${QYLOCK_THEME:-})"; return 0; fi
+  "$REPO/bin/ryu-qylock" sddm ${QYLOCK_THEME:+"$QYLOCK_THEME"} || warn "qylock login screen failed. Run later: ryu-qylock sddm"
+  return 0
+}
+nix_hint() { # NixOS cannot be installed into from here, so print exactly what to put in the Nix config
+  cat <<'NIX'
+  Add to your NixOS config, rebuild, then run ./install.sh --no-pkgs again:
+
+    programs.hyprland.enable = true;
+    environment.systemPackages = with pkgs; [
+      hyprlock hypridle hyprsunset hyprpolkitagent hyprpicker xdg-desktop-portal-hyprland
+      waybar kitty rofi dunst libnotify xfce.thunar fastfetch starship btop socat
+      playerctl brightnessctl wireplumber networkmanager wl-clipboard cliphist grim slurp
+      imagemagick swaybg awww satty wf-recorder papirus-icon-theme gnome-themes-extra
+      zathura cava lazygit bibata-cursors bluez
+      nerd-fonts.jetbrains-mono nerd-fonts.iosevka
+      quickshell   # only for the qylock lockscreen
+    ];
+    # qylock also ships a flake/module: github:Darkkal44/qylock (programs.qylock.*)
+  (names follow nixos-unstable; adjust if your channel differs)
+NIX
+}
+if [ "$NIX_HINT" -eq 1 ]; then nix_hint; fi
 if [ "$FAMILY" != arch ] && [ "$FAMILY" != fedora ] && [ "$FAMILY" != debian ]; then
   info "extras are not supported on this distro: skipped"
 else
@@ -326,6 +388,8 @@ else
   if want "Brave Origin browser" "$BRAVE"; then install_brave; fi
   if want "Spotify + Spicetify + Marketplace" "$SPOTIFY"; then install_spotify; fi
   if want "Ryu login screen (SDDM theme, preview first)" "$SDDM"; then install_sddm; fi
+  if want "qylock lockscreen (40+ Quickshell themes, hyprlock stays as fallback)" "$QYLOCK"; then install_qylock; fi
+  if want "a qylock login screen instead (SDDM, needs sudo)" "$QYLOCK_SDDM"; then install_qylock_sddm; fi
   info "extras done"
 fi
 
@@ -399,6 +463,7 @@ cat <<MSG
   Start:      log out, pick Hyprland   (or run: Hyprland)
   Recolor:    edit theme/palette.env, then ./theme/apply.sh
   Spotify:    ryu-spicetify   (after first login)
+  Lock:       ryu-qylock pick   (qylock themes)  ·  ryu-qylock backend hyprlock  (undo)
   Health:     ryu-doctor   ·   Speed: ryu-bench --save   ·   Battery: Super+Shift+P
   Undo:       ./install.sh --uninstall
   Keys:       Super+Return term · Super+Space launcher · Super+W wallpapers

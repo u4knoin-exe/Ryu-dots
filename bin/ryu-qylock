@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# ryu-qylock: use Darkkal44/qylock themes (40+ Quickshell lockscreens and SDDM login screens) with Ryu-dots.
+#   ryu-qylock setup [theme]      fetch qylock, install the lockscreen, make it the lock backend
+#   ryu-qylock pick               choose a theme in a menu (rofi in a session, fzf otherwise)
+#   ryu-qylock use <theme>        switch the lockscreen theme (fetches only that theme)
+#   ryu-qylock list               every theme available upstream
+#   ryu-qylock opt <theme> k=v    theme option, e.g. terraria background_mode=time (kept across updates)
+#   ryu-qylock font <theme> <f>   copy a font file into a theme (some fonts cannot be bundled)
+#   ryu-qylock fonts [theme]      which themes need a font you must supply
+#   ryu-qylock sddm [theme]       use a qylock theme as the login screen (sudo)
+#   ryu-qylock sddm-remove        undo it; the Ryu login screen (or your old one) comes back (sudo)
+#   ryu-qylock backend <name>     lock with: qylock | hyprlock
+#   ryu-qylock update             pull the newest qylock and reapply your options
+#   ryu-qylock status
+# qylock is GPL-3.0 and 1.3 GB, so it is fetched on demand (sparse: only the themes you pick), never copied into this repo.
+set -u
+UPSTREAM="${RYU_QYLOCK_REPO:-https://github.com/Darkkal44/qylock}"
+SRC="${RYU_QYLOCK_SRC:-${XDG_DATA_HOME:-$HOME/.local/share}/qylock}"
+LOCKDIR="${RYU_QYLOCK_LOCKDIR:-${XDG_DATA_HOME:-$HOME/.local/share}/quickshell-lockscreen}"   # path upstream's lock.sh expects
+CFG="${XDG_CONFIG_HOME:-$HOME/.config}/qylock"          # upstream's own config dir: theme name lives in $CFG/theme
+RYUCFG="${XDG_CONFIG_HOME:-$HOME/.config}/ryu"          # ryu-lock reads the backend from $RYUCFG/lock
+SDDM_THEMES="${RYU_SDDM_THEMES:-/usr/share/sddm/themes}"
+SDDM_CONFD="${RYU_SDDM_CONFD:-/etc/sddm.conf.d}"
+SDDM_MAIN="${RYU_SDDM_MAIN:-/etc/sddm.conf}"
+DEFAULT_THEME="material-you-dark"                       # dark, 5 MB, ships its own font
+SU=(sudo); [ "${RYU_NO_SUDO:-0}" = 1 ] && SU=()
+
+say()  { printf '  \033[2m•\033[0m %s\n' "$*" >&2; }
+ok()   { printf '  \033[32m✔\033[0m %s\n' "$*"; }
+warn() { printf '  \033[33m!\033[0m %s\n' "$*" >&2; }
+die()  { printf '  \033[31m✘\033[0m %s\n' "$*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null 2>&1 || die "$1 is required${2:+ ($2)}"; }
+
+# fonts that upstream cannot bundle (copyright). Others ship their own font.
+declare -A FONT_NEED=(
+  [nier-automata]="FOT-Rodin Pro DB|FOT-Rodin Pro DB.otf"
+  [terraria]="Andy Bold|Andy Bold.ttf"
+  [Genshin]="HYWenHei-85W|zhcn.ttf"
+  [star-rail]="DIN Next|font.ttf"
+  [minecraft]="Minecraft Regular|minecraft.ttf"
+  [osumania]="Torus Regular|Torus Regular.otf"
+)
+
+valid_theme() { [[ "$1" =~ ^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)?$ ]]; }   # e.g. nier-automata, clockwork/tape
+theme_dir()   { printf '%s/themes/%s' "$SRC" "$1"; }
+opts_file()   { printf '%s/opts/%s.env' "$CFG" "${1//\//_}"; }
+install_name(){ printf 'qylock-%s' "${1##*/}"; }
+
+fetch() { # sparse, shallow, blobless clone: a few MB instead of 1.3 GB
+  need git
+  [ -d "$SRC/.git" ] && return 0
+  mkdir -p "$(dirname "$SRC")"
+  say "fetching qylock (themes are downloaded one by one, only the ones you pick)"
+  git clone -q --depth 1 --filter=blob:none --sparse "$UPSTREAM" "$SRC" || die "could not clone $UPSTREAM"
+  git -C "$SRC" sparse-checkout set quickshell-lockscreen >/dev/null || die "sparse checkout failed"
+}
+
+themes() { # one per line; clockwork has variants
+  fetch
+  git -C "$SRC" ls-tree --name-only HEAD themes/ 2>/dev/null | sed 's|^themes/||' | while read -r t; do
+    if [ "$t" = clockwork ]; then
+      git -C "$SRC" ls-tree --name-only HEAD "themes/clockwork/" | sed 's|^themes/||'
+    else printf '%s\n' "$t"; fi
+  done
+}
+
+have_theme() { themes | grep -qx -- "$1"; }
+
+ensure_theme() { # download one theme's files
+  local t="$1"
+  valid_theme "$t" || die "bad theme name: $t"
+  fetch
+  have_theme "$t" || die "no such theme: $t (see: ryu-qylock list)"
+  if [ ! -d "$(theme_dir "$t")" ]; then
+    say "downloading theme $t"
+    git -C "$SRC" sparse-checkout add "themes/$t" >/dev/null || die "could not download theme $t"
+  fi
+  apply_opts "$t"
+}
+
+apply_opts() { # reapply stored options on top of the pristine theme.conf
+  local t="$1" f k v c; f="$(opts_file "$t")"; c="$(theme_dir "$t")/theme.conf"
+  [ -f "$f" ] && [ -f "$c" ] || return 0
+  while IFS='=' read -r k v; do
+    [[ "$k" =~ ^[A-Za-z0-9_]+$ ]] || continue
+    if grep -q "^$k=" "$c"; then sed -i "s|^$k=.*|$k=$v|" "$c"; else printf '%s=%s\n' "$k" "$v" >> "$c"; fi
+  done < "$f"
+}
+
+font_check() {
+  local t="$1" base="${1##*/}" d need
+  d="$(theme_dir "$t")/font"
+  if [ -n "${FONT_NEED[$base]:-}" ] && ! ls "$d"/*.ttf "$d"/*.otf >/dev/null 2>&1; then
+    need="${FONT_NEED[$base]}"
+    warn "$t looks better with the font '${need%%|*}' (cannot be bundled). Add it: ryu-qylock font $t /path/to/'${need##*|}'"
+  fi
+  return 0
+}
+
+deploy_lock() { # same layout upstream's quickshell.sh makes, without its prompts
+  need quickshell "install it first: pacman -S quickshell"
+  fetch
+  rm -rf "$LOCKDIR"; mkdir -p "$(dirname "$LOCKDIR")"
+  cp -r "$SRC/quickshell-lockscreen" "$LOCKDIR"
+  ln -sfn "$SRC/themes" "$LOCKDIR/themes_link"
+  chmod +x "$LOCKDIR/lock.sh"
+}
+
+set_theme() { mkdir -p "$CFG"; printf '%s\n' "$1" > "$CFG/theme"; }
+cur_theme() { [ -f "$CFG/theme" ] && cat "$CFG/theme" || printf '%s' "$DEFAULT_THEME"; }
+set_backend() {
+  case "$1" in qylock|hyprlock) ;; *) die "backend must be qylock or hyprlock" ;; esac
+  mkdir -p "$RYUCFG"; printf '%s\n' "$1" > "$RYUCFG/lock"
+}
+
+cmd="${1:-status}"; [ $# -gt 0 ] && shift
+case "$cmd" in
+  setup)
+    t="${1:-}"; [ -n "$t" ] || { [ -f "$CFG/theme" ] && t="$(cat "$CFG/theme")" || t="$DEFAULT_THEME"; }
+    ensure_theme "$t"; deploy_lock; set_theme "$t"; set_backend qylock; font_check "$t"
+    ok "qylock lockscreen ready with '$t'. Super+L now locks with it (hyprlock stays as the fallback)."
+    say "other themes: ryu-qylock pick   ·   back to hyprlock: ryu-qylock backend hyprlock" ;;
+  use)
+    [ -n "${1:-}" ] || die "usage: ryu-qylock use <theme>"
+    ensure_theme "$1"; [ -d "$LOCKDIR" ] || deploy_lock; set_theme "$1"; font_check "$1"
+    ok "lockscreen theme: $1" ;;
+  list) themes ;;
+  pick)
+    if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v rofi >/dev/null 2>&1; then
+      t="$(themes | rofi -dmenu -i -no-custom -p qylock -theme-str 'window {width: 520px;} listview {lines: 12;}')" || exit 0
+    elif command -v fzf >/dev/null 2>&1; then
+      t="$(themes | fzf --prompt='theme> ' --height=15 --reverse)" || exit 0
+    else die "needs rofi (in a session) or fzf"; fi
+    [ -n "$t" ] || exit 0
+    exec "$0" use "$t" ;;
+  opt)
+    t="${1:-}"; kv="${2:-}"; k="${kv%%=*}"; v="${kv#*=}"
+    [ -n "$t" ] && [[ "$kv" == *=* ]] && [[ "$k" =~ ^[A-Za-z0-9_]+$ ]] || die "usage: ryu-qylock opt <theme> key=value   (see the theme's theme.conf for keys)"
+    [[ "$v" != *$'\n'* && "$v" != *'|'* ]] || die "value must be one line and cannot contain |"
+    ensure_theme "$t"
+    f="$(opts_file "$t")"; mkdir -p "$(dirname "$f")"; touch "$f"
+    grep -v "^$k=" "$f" > "$f.tmp" || true; printf '%s=%s\n' "$k" "$v" >> "$f.tmp"; mv -f "$f.tmp" "$f"
+    apply_opts "$t"; ok "$t: $k=$v (reapplied after every update; for the login screen re-run: ryu-qylock sddm $t)" ;;
+  font)
+    t="${1:-}"; f="${2:-}"
+    [ -n "$t" ] && [ -f "$f" ] || die "usage: ryu-qylock font <theme> <file.ttf|file.otf>"
+    ensure_theme "$t"; mkdir -p "$(theme_dir "$t")/font"; cp "$f" "$(theme_dir "$t")/font/"
+    ok "font added to $t (re-run 'ryu-qylock sddm $t' for the login screen)" ;;
+  fonts)
+    if [ -n "${1:-}" ]; then n="${FONT_NEED[${1##*/}]:-}"; [ -n "$n" ] && echo "$1 needs: ${n%%|*} (file name: ${n##*|})" || echo "$1 ships its own font"
+    else for t in "${!FONT_NEED[@]}"; do n="${FONT_NEED[$t]}"; printf '%-16s %s  (%s)\n' "$t" "${n%%|*}" "${n##*|}"; done | sort; fi ;;
+  sddm)
+    command -v sddm >/dev/null 2>&1 || die "SDDM is not installed"
+    t="${1:-$(cur_theme)}"; ensure_theme "$t"; font_check "$t"
+    n="$(install_name "$t")"; tmp="$(mktemp -d)"; cp -r "$(theme_dir "$t")/." "$tmp/"
+    # options were applied to the clone already; the copy carries them
+    "${SU[@]}" mkdir -p "$SDDM_THEMES" "$SDDM_CONFD" || exit 1
+    "${SU[@]}" rm -rf "${SDDM_THEMES:?}/$n"
+    "${SU[@]}" cp -r "$tmp" "$SDDM_THEMES/$n" || exit 1
+    "${SU[@]}" chmod -R a+rX "$SDDM_THEMES/$n"
+    printf '[Theme]\nCurrent=%s\n' "$n" | "${SU[@]}" tee "$SDDM_CONFD/11-qylock.conf" >/dev/null   # sorts after ryu-sddm's 10-ryu.conf, so it wins
+    rm -rf "$tmp"
+    ok "login screen: $n. Takes effect at the next login screen. Undo: ryu-qylock sddm-remove"
+    if [ -f "$SDDM_MAIN" ] && sed -n '/^\[Theme\]/,/^\[/p' "$SDDM_MAIN" | grep -Eq '^[[:space:]]*Current[[:space:]]*='; then
+      warn "$SDDM_MAIN sets its own theme and overrides conf.d: remove its Current= line or this will not apply"
+    fi
+    say "virtual keyboard popping up? set InputMethod= (empty) under [General] in $SDDM_CONFD/virtualkeyboard.conf"
+    say "needs Qt6 SDDM; on older Qt5 SDDM use upstream's ./sddm.sh and pick the Qt5 option" ;;
+  sddm-remove)
+    "${SU[@]}" rm -f "$SDDM_CONFD/11-qylock.conf"
+    for d in "$SDDM_THEMES"/qylock-*; do [ -d "$d" ] && "${SU[@]}" rm -rf "$d"; done
+    ok "removed. SDDM falls back to the Ryu theme (ryu-sddm install) or what you had before." ;;
+  backend) set_backend "${1:-}"; ok "lock backend: $1" ;;
+  update)
+    [ -d "$SRC/.git" ] || die "qylock is not installed (ryu-qylock setup)"
+    git -C "$SRC" checkout -q -- . 2>/dev/null || true       # drop local edits; options are stored separately and reapplied
+    git -C "$SRC" pull -q --ff-only || die "pull failed"
+    for t in $(themes); do [ -f "$(opts_file "$t")" ] && [ -d "$(theme_dir "$t")" ] && apply_opts "$t"; done
+    [ -d "$LOCKDIR" ] && deploy_lock
+    ok "qylock updated" ;;
+  status)
+    b=hyprlock; [ -f "$RYUCFG/lock" ] && b="$(cat "$RYUCFG/lock")"
+    echo "backend:   $b"
+    echo "theme:     $(cur_theme)"
+    [ -d "$SRC/.git" ] && echo "source:    $SRC ($(du -sh "$SRC" | cut -f1))" || echo "source:    not fetched (ryu-qylock setup)"
+    [ -x "$LOCKDIR/lock.sh" ] && echo "lockscreen: installed" || echo "lockscreen: not installed"
+    command -v quickshell >/dev/null 2>&1 && echo "quickshell: found" || echo "quickshell: missing"
+    [ -f "$SDDM_CONFD/11-qylock.conf" ] && echo "login:     $(sed -n 's/^Current=//p' "$SDDM_CONFD/11-qylock.conf")" || echo "login:     not using a qylock theme" ;;
+  -h|--help|help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) die "unknown command: $cmd (try: ryu-qylock help)" ;;
+esac

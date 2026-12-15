@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# ryu-lock: lock the screen with the backend you chose (Super+L, idle, power menu).
+#   hyprlock (default) or qylock (Quickshell themes, see: ryu-qylock). Switch: ryu-qylock backend hyprlock|qylock
+# If the qylock lockscreen cannot start, hyprlock takes over, so the screen is never left unlocked or stuck.
+cfg="${XDG_CONFIG_HOME:-$HOME/.config}/ryu/lock"
+backend=hyprlock; [ -f "$cfg" ] && backend="$(<"$cfg")"
+QL="${XDG_DATA_HOME:-$HOME/.local/share}/quickshell-lockscreen/lock.sh"
+
+pgrep -x hyprlock >/dev/null 2>&1 && exit 0           # already locked
+pgrep -f 'lock_shell\.qml' >/dev/null 2>&1 && exit 0
+
+if [ "$backend" = qylock ] && command -v quickshell >/dev/null 2>&1 && [ -x "$QL" ]; then
+  start=$SECONDS
+  "$QL" "$@"; rc=$?                                    # optional theme name: ryu-lock clockwork/tape
+  # died within 3 s: bad theme or a Quickshell problem, so fall back instead of leaving the session open
+  if [ "$rc" -ne 0 ] && [ $((SECONDS - start)) -lt 3 ]; then exec hyprlock; fi
+  exit "$rc"
+fi
+exec hyprlock

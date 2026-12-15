@@ -16,3 +16,29 @@ jobs:
           done
       - name: templates and palettes
         run: ./theme/check.sh
+  installer-dry-run:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        distro: [arch, fedora, debian, nixos]
+    steps:
+      - uses: actions/checkout@v4
+      - name: dry-run the installer as ${{ matrix.distro }}
+        run: |
+          case "${{ matrix.distro }}" in
+            arch)   printf 'ID=cachyos\nID_LIKE=arch\nPRETTY_NAME="CachyOS"\n' > /tmp/osrel ;;
+            fedora) printf 'ID=fedora\nPRETTY_NAME="Fedora"\n' > /tmp/osrel ;;
+            debian) printf 'ID=ubuntu\nID_LIKE=debian\nPRETTY_NAME="Ubuntu"\n' > /tmp/osrel ;;
+            nixos)  printf 'ID=nixos\nPRETTY_NAME="NixOS"\n' > /tmp/osrel ;;
+          esac
+          RYU_OS_RELEASE=/tmp/osrel ./install.sh --dry-run --yes --all --no-backup
+          RYU_OS_RELEASE=/tmp/osrel ./install.sh --dry-run --yes --no-pkgs --no-backup --qylock=nier-automata --qylock-sddm
+  qylock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: ryu-qylock lists upstream themes without cloning everything
+        run: |
+          export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME"
+          ./bin/ryu-qylock list | grep -qx material-you-dark
+          ./bin/ryu-qylock list | grep -qx clockwork/tape

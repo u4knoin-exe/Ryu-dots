@@ -52,6 +52,20 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
   pgrep -f hyprpolkitagent >/dev/null && ok "polkit agent" || meh "polkit agent not running (admin prompts will fail)"
 fi
 
+echo "lock"
+lb=hyprlock; [ -f "$HOME/.config/ryu/lock" ] && lb="$(<"$HOME/.config/ryu/lock")"
+ok "lock backend: $lb"
+if [ "$lb" = qylock ]; then
+  QLD="${XDG_DATA_HOME:-$HOME/.local/share}/quickshell-lockscreen"
+  command -v quickshell >/dev/null 2>&1 && ok "quickshell" || fail "quickshell missing: ryu-lock falls back to hyprlock"
+  [ -x "$QLD/lock.sh" ] && ok "qylock lockscreen installed" || fail "qylock lockscreen not installed (ryu-qylock setup)"
+  qt="$(cat "$HOME/.config/qylock/theme" 2>/dev/null)"
+  if [ -n "$qt" ] && [ -d "$QLD/themes_link/$qt" ]; then ok "theme: $qt"; else fail "theme '${qt:-?}' not downloaded (ryu-qylock use ${qt:-<theme>})"; fi
+fi
+if [ -f /etc/sddm.conf.d/11-qylock.conf ] && [ -f /etc/sddm.conf ] && sed -n '/^\[Theme\]/,/^\[/p' /etc/sddm.conf | grep -Eq '^[[:space:]]*Current[[:space:]]*='; then
+  meh "/etc/sddm.conf sets its own login theme and overrides conf.d (remove its Current= line)"
+fi
+
 echo "files"
 case ":$PATH:" in *":$HOME/.local/bin:"*) ok "local bin dir is on PATH" ;; *) fail "local bin dir is not on PATH (add it in .bashrc)" ;; esac
 unlinked=()

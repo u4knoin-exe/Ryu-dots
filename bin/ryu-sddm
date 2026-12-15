@@ -46,6 +46,7 @@ case "${1:-}" in
     sudo rm -rf "$DEST" && sudo mkdir -p "$(dirname "$DEST")" && sudo cp -r "$tmp" "$DEST" || exit 1
     sudo mkdir -p /etc/sddm.conf.d
     printf '[Theme]\nCurrent=ryu\n' | sudo tee "$CONFD" >/dev/null
+    sudo rm -f /etc/sddm.conf.d/11-qylock.conf    # a qylock login theme would override this one
     echo "installed. Takes effect at the next login screen. Undo: ryu-sddm remove" ;;
   remove)
     sudo rm -f "$CONFD"; sudo rm -rf "$DEST"
