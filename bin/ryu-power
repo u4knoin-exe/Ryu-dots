@@ -8,11 +8,11 @@ confirm() {
 }
 
 choice=$(printf '%s\n' \
-  "   lock" \
-  "   logout" \
-  "   suspend" \
-  "   reboot" \
-  "   shutdown" | menu "power")
+  "󰌾   lock" \
+  "󰍃   logout" \
+  "󰒲   suspend" \
+  "󰜉   reboot" \
+  "󰐥   shutdown" | menu "power")
 
 case "$choice" in
   *lock)     "$HOME/.local/bin/ryu-lock" ;;

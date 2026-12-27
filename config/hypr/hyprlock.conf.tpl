@@ -36,6 +36,15 @@ label {
     valign = center
 }
 
+shape {
+    monitor =
+    size = 84, 2
+    color = rgba({{accent}}dd)
+    position = 0, -44
+    halign = center
+    valign = center
+}
+
 input-field {
     monitor =
     size = 260, 36

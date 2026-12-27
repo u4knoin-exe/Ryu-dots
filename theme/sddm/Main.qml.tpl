@@ -1,19 +1,25 @@
 import QtQuick 2.15
+import QtQuick.Window 2.15
 
 Rectangle {
     id: root
-    width: 1920
-    height: 1080
-    color: "#{{bg}}"
+    width: parent ? parent.width : Screen.width
+    height: parent ? parent.height : Screen.height
     property string uiFont: (config.font && config.font !== "") ? config.font : "{{font}}"
+
+    gradient: Gradient {
+        GradientStop { position: 0.0; color: "#{{bg}}" }
+        GradientStop { position: 0.62; color: "#{{surface}}" }
+        GradientStop { position: 1.0; color: "#{{bg}}" }
+    }
 
     Image {
         anchors.fill: parent
-        source: config.background
+        source: config.background ? config.background : ""
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
     }
-    Rectangle { anchors.fill: parent; color: "#{{bg}}"; opacity: 0.6 }
+    Rectangle { anchors.fill: parent; color: "#{{bg}}"; opacity: 0.62 }
 
     Text {
         id: clock
@@ -34,6 +40,14 @@ Rectangle {
         font.letterSpacing: 4
         color: "#{{muted}}"
         text: Qt.formatDate(new Date(), "dddd  dd.MM.yyyy").toUpperCase()
+    }
+    Rectangle {
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.top: dateText.bottom
+        anchors.topMargin: 18
+        width: 84
+        height: 2
+        color: "#{{accent}}"
     }
     Timer {
         interval: 1000

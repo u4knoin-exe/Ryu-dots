@@ -1,12 +1,31 @@
 #!/usr/bin/env bash
-# ryu-update: pull the latest Ryu-dots, re-render everything, check health. Your palette choice is kept.
+# ryu-update: pull the latest Ryu-dots, re-render everything, check health.
+# Your active palette, personal wallpapers and avatar are kept out of the way during the pull.
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 cd "$REPO" || exit 1
-if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
-  echo "you have local changes; committing them first would be safest. Aborting." >&2
-  git status --short; exit 1
+if ! git rev-parse --git-dir >/dev/null 2>&1; then
+  echo "ryu-update: $REPO is not a git checkout" >&2; exit 1
 fi
-git pull --ff-only || exit 1
+
+# untracked wallpapers and ~/.face-equivalent files are personal data, not conflicts
+others="$(git status --porcelain --untracked-files=all | grep -vE '^(.. theme/palette\.env|\?\? (wallpapers/|assets/face\.png$))' || true)"
+if [ -n "$others" ]; then
+  echo "you have local changes; committing them first would be safest. Aborting." >&2
+  printf '%s\n' "$others"
+  exit 1
+fi
+
+saved=""
+if [ -n "$(git status --porcelain -- theme/palette.env)" ]; then
+  saved="$(mktemp)"; cp theme/palette.env "$saved"
+  git checkout -- theme/palette.env
+fi
+if ! git pull --ff-only; then
+  [ -n "$saved" ] && cp "$saved" theme/palette.env && rm -f "$saved"
+  exit 1
+fi
+[ -n "$saved" ] && cp "$saved" theme/palette.env && rm -f "$saved"
+
 ./theme/apply.sh
 [ -d "${XDG_DATA_HOME:-$HOME/.local/share}/qylock/.git" ] && "$REPO/bin/ryu-qylock" update
 "$REPO/bin/ryu-doctor"

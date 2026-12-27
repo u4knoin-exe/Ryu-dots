@@ -1,7 +1,8 @@
 /* Film strip along the bottom of the screen. Colors come from theme/palette.env. */
 * {
-  bg:      #{{bg}}dd;
-  surface: #{{surface}}ee;
+  bg:      #{{bg}}ec;
+  surface: #{{surface}}f5;
+  overlay: #{{overlay}};
   accent:  #{{accent}};
   fg:      #{{fg}};
   muted:   #{{muted}};
@@ -15,18 +16,20 @@ window {
   padding: 18px 24px 22px 24px;
   background-color: @bg;
   border: 1px 0 0 0;
-  border-color: @accent;
+  border-color: #{{accent}}80;
   border-radius: 0;
 }
 mainbox { spacing: 14px; children: [ inputbar, message, listview ]; }
 inputbar {
-  padding: 8px 12px;
+  padding: 10px 12px;
   background-color: @surface;
+  border: 1px;
+  border-color: @overlay;
   border-radius: 0;
   children: [ prompt, entry ];
   spacing: 10px;
 }
-prompt { text-color: @muted; }
+prompt { text-color: @accent; }
 entry { placeholder: "search wallpapers"; placeholder-color: @muted; }
 message { padding: 0; border: 0; }
 textbox { text-color: @muted; }

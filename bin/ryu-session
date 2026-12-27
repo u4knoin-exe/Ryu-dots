@@ -5,21 +5,26 @@ BIN="$HOME/.local/bin"
 cd "$HOME" || exit 1   # everything started from here begins in your home folder, not wherever Hyprland was launched
 
 if command -v awww-daemon >/dev/null 2>&1; then
-  setsid awww-daemon >/dev/null 2>&1 &
-  for _ in $(seq 1 30); do awww query >/dev/null 2>&1 && break; sleep 0.1; done
+  if ! awww query >/dev/null 2>&1; then
+    setsid awww-daemon >/dev/null 2>&1 &
+    for _ in $(seq 1 30); do awww query >/dev/null 2>&1 && break; sleep 0.1; done
+  fi
 fi
 "$BIN/ryu-wall" --restore >/dev/null 2>&1 &
-setsid "$BIN/ryu-ws-events" >/dev/null 2>&1 &
+pgrep -f '[r]yu-ws-events' >/dev/null || setsid "$BIN/ryu-ws-events" >/dev/null 2>&1 &
+pgrep -f '[r]yu-bar watch' >/dev/null || setsid "$BIN/ryu-bar" watch >/dev/null 2>&1 &
 sleep 0.2
-setsid waybar >/dev/null 2>&1 &
-setsid dunst >/dev/null 2>&1 &
+pgrep -x waybar >/dev/null || "$BIN/ryu-bar" start >/dev/null 2>&1 &
+pgrep -x dunst >/dev/null || setsid dunst >/dev/null 2>&1 &
 
 (
   sleep 2
   systemctl --user start hyprpolkitagent 2>/dev/null
-  setsid hypridle >/dev/null 2>&1 &
-  setsid hyprsunset >/dev/null 2>&1 &
-  setsid wl-paste --watch cliphist store >/dev/null 2>&1 &
+  pgrep -x hypridle >/dev/null || setsid hypridle >/dev/null 2>&1 &
+  pgrep -x hyprsunset >/dev/null || setsid hyprsunset >/dev/null 2>&1 &
+  # keep a manual night-light toggle across logout/login
+  [ -f "${XDG_RUNTIME_DIR:-/tmp}/nightlight-on" ] && hyprctl hyprsunset temperature 3500 >/dev/null 2>&1
+  pgrep -f '[w]l-paste --watch cliphist' >/dev/null || setsid wl-paste --watch cliphist store >/dev/null 2>&1 &
 ) &
 # build wallpaper thumbnails at the lowest priority once the desktop is up, so the first picker open is instant
 ( sleep 8; nice -n 19 "$BIN/ryu-wall" --cache >/dev/null 2>&1 ) &

@@ -4,7 +4,7 @@
   "height": 30,
   "margin": 0,
   "spacing": 0,
-  "modules-left": ["custom/ws1", "custom/ws2", "custom/ws3", "custom/ws4", "custom/ws5"],
+  "modules-left": ["custom/ws1", "custom/ws2", "custom/ws3", "custom/ws4", "custom/ws5", "custom/ws6", "custom/ws7", "custom/ws8", "custom/ws9", "custom/media"],
   "modules-center": ["clock"],
   "modules-right": ["network", "wireplumber", "battery", "tray"],
 
@@ -15,6 +15,8 @@
     "signal": 8,
     "interval": "once",
     "on-click": "hyprctl dispatch 'hl.dsp.focus({ workspace = 1 })'",
+    "on-scroll-up": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e-1\" })'",
+    "on-scroll-down": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e+1\" })'",
     "tooltip": false
   },
   "custom/ws2": {
@@ -24,6 +26,8 @@
     "signal": 8,
     "interval": "once",
     "on-click": "hyprctl dispatch 'hl.dsp.focus({ workspace = 2 })'",
+    "on-scroll-up": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e-1\" })'",
+    "on-scroll-down": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e+1\" })'",
     "tooltip": false
   },
   "custom/ws3": {
@@ -33,6 +37,8 @@
     "signal": 8,
     "interval": "once",
     "on-click": "hyprctl dispatch 'hl.dsp.focus({ workspace = 3 })'",
+    "on-scroll-up": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e-1\" })'",
+    "on-scroll-down": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e+1\" })'",
     "tooltip": false
   },
   "custom/ws4": {
@@ -42,6 +48,8 @@
     "signal": 8,
     "interval": "once",
     "on-click": "hyprctl dispatch 'hl.dsp.focus({ workspace = 4 })'",
+    "on-scroll-up": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e-1\" })'",
+    "on-scroll-down": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e+1\" })'",
     "tooltip": false
   },
   "custom/ws5": {
@@ -51,14 +59,75 @@
     "signal": 8,
     "interval": "once",
     "on-click": "hyprctl dispatch 'hl.dsp.focus({ workspace = 5 })'",
+    "on-scroll-up": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e-1\" })'",
+    "on-scroll-down": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e+1\" })'",
     "tooltip": false
   },
+  "custom/ws6": {
+    "exec": "~/.local/bin/ryu-ws 6",
+    "return-type": "json",
+    "format": "{}",
+    "signal": 8,
+    "interval": "once",
+    "on-click": "hyprctl dispatch 'hl.dsp.focus({ workspace = 6 })'",
+    "on-scroll-up": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e-1\" })'",
+    "on-scroll-down": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e+1\" })'",
+    "tooltip": false
+  },
+  "custom/ws7": {
+    "exec": "~/.local/bin/ryu-ws 7",
+    "return-type": "json",
+    "format": "{}",
+    "signal": 8,
+    "interval": "once",
+    "on-click": "hyprctl dispatch 'hl.dsp.focus({ workspace = 7 })'",
+    "on-scroll-up": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e-1\" })'",
+    "on-scroll-down": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e+1\" })'",
+    "tooltip": false
+  },
+  "custom/ws8": {
+    "exec": "~/.local/bin/ryu-ws 8",
+    "return-type": "json",
+    "format": "{}",
+    "signal": 8,
+    "interval": "once",
+    "on-click": "hyprctl dispatch 'hl.dsp.focus({ workspace = 8 })'",
+    "on-scroll-up": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e-1\" })'",
+    "on-scroll-down": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e+1\" })'",
+    "tooltip": false
+  },
+  "custom/ws9": {
+    "exec": "~/.local/bin/ryu-ws 9",
+    "return-type": "json",
+    "format": "{}",
+    "signal": 8,
+    "interval": "once",
+    "on-click": "hyprctl dispatch 'hl.dsp.focus({ workspace = 9 })'",
+    "on-scroll-up": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e-1\" })'",
+    "on-scroll-down": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e+1\" })'",
+    "tooltip": false
+  },
+
+  "custom/media": {
+    "exec": "~/.local/bin/ryu-media",
+    "return-type": "json",
+    "format": "{}",
+    "hide-empty-text": true,
+    "tooltip": true,
+    "on-click": "playerctl play-pause",
+    "on-click-right": "playerctl next",
+    "on-click-middle": "playerctl previous",
+    "on-scroll-up": "playerctl position 5+",
+    "on-scroll-down": "playerctl position 5-"
+  },
+
   "clock": {
     "format": "{:%H:%M}",
     "format-alt": "{:%a %d %b %Y}",
     "on-click-right": "~/.local/bin/ryu-center",
     "tooltip": false
   },
+
   "network": {
     "interval": 10,
     "format-wifi": "{essid}",
@@ -67,16 +136,21 @@
     "tooltip-format": "{ifname} {ipaddr}  {signalStrength}%",
     "on-click": "~/.local/bin/wifi-menu"
   },
+
   "wireplumber": {
     "format": "vol {volume}%",
     "format-muted": "muted",
-    "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
+    "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+    "on-click-right": "~/.local/bin/ryu-center"
   },
+
   "battery": {
     "interval": 60,
     "states": { "warning": 25, "critical": 12 },
     "format": "bat {capacity}%",
-    "format-charging": "chg {capacity}%"
+    "format-charging": "chg {capacity}%",
+    "on-click": "~/.local/bin/ryu-center"
   },
+
   "tray": { "spacing": 8 }
 }

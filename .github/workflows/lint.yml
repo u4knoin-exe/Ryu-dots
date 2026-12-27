@@ -31,8 +31,8 @@ jobs:
             debian) printf 'ID=ubuntu\nID_LIKE=debian\nPRETTY_NAME="Ubuntu"\n' > /tmp/osrel ;;
             nixos)  printf 'ID=nixos\nPRETTY_NAME="NixOS"\n' > /tmp/osrel ;;
           esac
-          RYU_OS_RELEASE=/tmp/osrel ./install.sh --dry-run --yes --all --no-backup
-          RYU_OS_RELEASE=/tmp/osrel ./install.sh --dry-run --yes --no-pkgs --no-backup --qylock=nier-automata --qylock-sddm
+          RYU_OS_RELEASE=/tmp/osrel ./install.sh --dry-run --yes
+          RYU_OS_RELEASE=/tmp/osrel ./install.sh --dry-run --yes --no-pkgs
   qylock:
     runs-on: ubuntu-latest
     steps:

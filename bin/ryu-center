@@ -5,47 +5,71 @@ BIN="$HOME/.local/bin"
 HYPR="$(dirname "$(readlink -f "$HOME/.config/hypr/animations.lua")")"
 REPO="$(cd "$HYPR/../.." 2>/dev/null && pwd)"
 PAL="$REPO/theme/palette.env"
+accent="$(sed -n 's/^accent=//p' "$PAL" 2>/dev/null | head -1)"; accent="${accent:-e8e8e8}"
+muted="$(sed -n 's/^muted=//p' "$PAL" 2>/dev/null | head -1)"; muted="${muted:-8a8a8a}"
+fg="$(sed -n 's/^fg=//p' "$PAL" 2>/dev/null | head -1)"; fg="${fg:-f2f2f2}"
+
+esc() { local s="$1"; s="${s//&/&amp;}"; s="${s//</&lt;}"; s="${s//>/&gt;}"; printf '%s' "$s"; }
+nbsp=$'\u00a0'
+row() {
+  local col="$muted" label
+  case "$3" in on|true|auto|always|full|minimal|pulse|snappy|smooth|dwindle|scrolling|yes|"$accent") col="$accent" ;; esac
+  label="$(printf '%-15s' "$(esc "$2")")"; label="${label// /$nbsp}"
+  printf '<span foreground="#%s">%s</span> %s<b><span foreground="#%s">%s</span></b>%s <span foreground="#%s">%s</span>' \
+    "$accent" "$1" "$nbsp" "$fg" "$label" "$nbsp" "$col" "$(esc "$3")"
+}
 
 # probe the slow things (network, bluetooth, audio, notifications) in parallel: the menu opens after the slowest one, not the sum
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-( nmcli -t -f active,ssid dev wifi 2>/dev/null | grep '^yes' | cut -d: -f2 | head -1 > "$tmp/ssid" ) &
+( timeout 2 nmcli -t -f active,ssid dev wifi 2>/dev/null | grep '^yes' | cut -d: -f2 | head -1 > "$tmp/ssid" ) &
 ( [ "$(dunstctl is-paused 2>/dev/null)" = "true" ] && echo on > "$tmp/dnd" || echo off > "$tmp/dnd" ) &
-( wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk '{printf "%d%%", $2*100}' > "$tmp/vol" ) &
+( wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk '{printf "%d%%", $2*100; if ($3 ~ /MUTED/) print " (muted)"}' > "$tmp/vol" ) &
 if command -v bluetoothctl >/dev/null 2>&1; then
-  ( if bluetoothctl show 2>/dev/null | grep -q 'Powered: yes'; then echo on; else echo off; fi > "$tmp/bt" ) &
+  ( if timeout 1 bluetoothctl show 2>/dev/null | grep -q 'Powered: yes'; then echo on; else echo off; fi > "$tmp/bt" ) &
 fi
 nl="off"; [ -f "${XDG_RUNTIME_DIR:-/tmp}/nightlight-on" ] && nl="on"
 anim="$(sed -nE 's/^local preset *= *"([a-z]+)".*/\1/p' "$HYPR/animations.lua" | head -1)"
 lay="$(sed -nE 's/^    layout *= *"([a-z]+)".*/\1/p' "$HYPR/look.lua" | head -1)"
 theme="$(sed -n 's/^theme=//p' "$PAL" 2>/dev/null | head -1)"
+bar_mode="$(head -1 "$HOME/.config/ryu/bar.mode" 2>/dev/null)"; bar_mode="${bar_mode:-auto}"
+bar_style="$(head -1 "$HOME/.config/ryu/bar.style" 2>/dev/null)"; bar_style="${bar_style:-full}"
 wait
 ssid="$(<"$tmp/ssid")"; dnd="$(<"$tmp/dnd")"; vol="$(<"$tmp/vol")"
 bt=""; [ -f "$tmp/bt" ] && bt="$(<"$tmp/bt")"
+cava_state="$("$BIN/ryu-cava" status 2>/dev/null)"; cava_state="${cava_state:-off}"
 
-items="wifi            ${ssid:-off}\n"
-if [ -n "$bt" ]; then items+="bluetooth       $bt\n"; fi
-items+="night light     $nl\n"
-items+="do not disturb  $dnd\n"
-items+="volume          ${vol:-?}\n"
-items+="animations      ${anim:-?}\n"
-items+="layout          ${lay:-?}\n"
-items+="theme           ${theme:-?}\n"
-items+="wallpaper\n"
-items+="record screen\n"
-items+="power\n"
+items="$(row "󰖩" "Wi-Fi" "${ssid:-off}")"$'\n'
+if [ -n "$bt" ]; then items+="$(row "󰂯" "Bluetooth" "$bt")"$'\n'; fi
+items+="$(row "󰖑" "Night light" "$nl")"$'\n'
+items+="$(row "󰂚" "Do not disturb" "$dnd")"$'\n'
+items+="$(row "󰕾" "Volume" "${vol:-?}")"$'\n'
+items+="$(row "󰐊" "Animations" "${anim:-?}")"$'\n'
+items+="$(row "󰕮" "Layout" "${lay:-?}")"$'\n'
+items+="$(row "▤" "Bar" "${bar_mode}")"$'\n'
+items+="$(row "▥" "Bar style" "${bar_style}")"$'\n'
+items+="$(row "▁" "Visualizer" "${cava_state}")"$'\n'
+items+="$(row "󰏘" "Theme" "${theme:-?}")"$'\n'
+items+="$(row "󰈟" "Wallpaper" "picker")"$'\n'
+items+="$(row "󰙨" "Record screen" "region")"$'\n'
+items+="$(row "󰐥" "Power" "menu")"
 
-pick="$(printf '%b' "$items" | rofi -dmenu -i -no-custom -p center -theme-str 'window {width: 420px;} listview {lines: 11;}')"
+pick="$(printf '%s\n' "$items" | rofi -dmenu -i -no-custom -markup-rows -format s -theme "$HOME/.config/rofi/ryu.rasi" -p center \
+  -theme-str "window {width: 430px;} listview {lines: 14;} element selected.normal { background-color: #${accent}2e; text-color: @fg; border: 1px; border-color: #${accent}; }" | sed -e 's/<[^>]*>//g')"
+pick="${pick//$nbsp/ }"   # labels use fixed-width non-breaking spaces; match against plain words
 case "$pick" in
-  wifi*)       "$BIN/wifi-menu" ;;
-  bluetooth*)  if [ "$bt" = on ]; then bluetoothctl power off; else bluetoothctl power on; fi ;;
-  night*)      "$BIN/nightlight" ;;
-  "do not"*)   dunstctl set-paused toggle ;;
-  volume*)     wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle ;;
-  animations*) "$BIN/ryu-anim" ;;
-  layout*)     "$BIN/ryu-layout" ;;
-  theme*)      "$BIN/ryu-theme" ;;
-  wallpaper*)  "$BIN/ryu-wall" ;;
-  record*)     "$BIN/ryu-rec" ;;
-  power*)      "$BIN/ryu-power" ;;
+  *Wi-Fi*)      "$BIN/wifi-menu" ;;
+  *Bluetooth*)  if [ "$bt" = on ]; then bluetoothctl power off; else bluetoothctl power on; fi ;;
+  *Night*)      "$BIN/nightlight" ;;
+  *"Do not"*)   dunstctl set-paused toggle ;;
+  *Volume*)     wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle ;;
+  *Animations*) "$BIN/ryu-anim" ;;
+  *Layout*)     "$BIN/ryu-layout" ;;
+  *"Bar style"*) "$BIN/ryu-bar" style menu ;;
+  *Bar*)        "$BIN/ryu-bar" menu ;;
+  *Visualizer*) "$BIN/ryu-cava" ;;
+  *Theme*)      "$BIN/ryu-theme" ;;
+  *Wallpaper*)  "$BIN/ryu-wall" ;;
+  *Record*)     "$BIN/ryu-rec" ;;
+  *Power*)      "$BIN/ryu-power" ;;
 esac
 exit 0

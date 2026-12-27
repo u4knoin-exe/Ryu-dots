@@ -14,6 +14,10 @@ for p in "$REPO"/theme/palettes/*.env; do
   for k in bg surface overlay fg muted accent accent2 accent_dim red green yellow blue cyan scheme gtk_theme icon_theme; do
     grep -q "^$k=" "$p" || { echo "$(basename "$p") is missing $k"; bad=1; }
   done
+  for k in bg surface overlay fg muted accent accent2 accent_dim red green yellow blue cyan; do
+    grep -qE "^$k=[0-9a-fA-F]{6}$" "$p" || { echo "$(basename "$p"): $k must be a 6-digit hex color"; bad=1; }
+  done
+  grep -qE '^scheme=(dark|light)$' "$p" || { echo "$(basename "$p"): scheme must be dark or light"; bad=1; }
 done
 [ "$bad" -eq 0 ] && echo "templates and palettes ok"
 exit "$bad"

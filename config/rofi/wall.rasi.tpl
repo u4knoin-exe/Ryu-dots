@@ -1,6 +1,7 @@
 * {
-  bg:      #{{bg}}d0;
-  surface: #{{surface}}e0;
+  bg:      #{{bg}}e6;
+  surface: #{{surface}}f0;
+  overlay: #{{overlay}};
   accent:  #{{accent}};
   fg:      #{{fg}};
   muted:   #{{muted}};
@@ -11,19 +12,23 @@ window {
   width: 1100px;
   background-color: @bg;
   border: 1px;
-  border-color: @accent;
+  border-color: #{{accent}}80;
   border-radius: 0;
 }
-mainbox { padding: 16px; spacing: 14px; children: [ inputbar, listview ]; }
+mainbox { padding: 16px; spacing: 14px; children: [ inputbar, message, listview ]; }
 inputbar {
-  padding: 8px 12px;
+  padding: 10px 12px;
   background-color: @surface;
+  border: 1px;
+  border-color: @overlay;
   border-radius: 0;
   children: [ prompt, entry ];
-  spacing: 8px;
+  spacing: 10px;
 }
-prompt { text-color: @muted; }
+prompt { text-color: @accent; }
 entry { placeholder: "search wallpapers"; placeholder-color: @muted; }
+message { padding: 0; border: 0; }
+textbox { text-color: @muted; }
 listview {
   columns: 4;
   lines: 3;

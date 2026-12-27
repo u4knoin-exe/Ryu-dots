@@ -23,6 +23,9 @@ hl.bind(mod .. " + SHIFT + A", hl.dsp.exec_cmd("~/.local/bin/ryu-anim")) -- @ an
 hl.bind(mod .. " + SHIFT + L", hl.dsp.exec_cmd("~/.local/bin/ryu-layout")) -- @ layout (dwindle / scrolling)
 hl.bind(mod .. " + SHIFT + P", hl.dsp.exec_cmd("~/.local/bin/ryu-perf")) -- @ performance mode (no blur / animations)
 hl.bind(mod .. " + SHIFT + Q", hl.dsp.exec_cmd("~/.local/bin/ryu-power")) -- @ power menu
+hl.bind(mod .. " + B",      hl.dsp.exec_cmd("~/.local/bin/ryu-bar toggle")) -- @ toggle bar
+hl.bind(mod .. " + SHIFT + B", hl.dsp.exec_cmd("~/.local/bin/ryu-bar style toggle")) -- @ toggle bar style (full / minimal / pulse)
+hl.bind(mod .. " + M",      hl.dsp.exec_cmd("~/.local/bin/ryu-cava")) -- @ music visualizer (cava)
 
 -- windows
 hl.bind(mod .. " + Q",         hl.dsp.window.close()) -- @ close window
@@ -31,6 +34,17 @@ hl.bind(mod .. " + SHIFT + F", hl.dsp.window.float({ action = "toggle" })) -- @ 
 hl.bind(mod .. " + P",         hl.dsp.window.pseudo()) -- @ pseudo-tile
 hl.bind(mod .. " + J",         hl.dsp.layout("togglesplit")) -- @ toggle split (dwindle)
 hl.bind(mod .. " + SHIFT + M", hl.dsp.exec_cmd("command -v hyprshutdown >/dev/null 2>&1 && hyprshutdown || hyprctl dispatch 'hl.dsp.exit()'")) -- @ exit Hyprland
+
+-- tab groups (grouped windows share one tile with a glass tab bar)
+hl.bind(mod .. " + G",         hl.dsp.group.toggle()) -- @ group / ungroup window
+hl.bind(mod .. " + SHIFT + G", hl.dsp.group.lock()) -- @ lock / unlock group
+hl.bind(mod .. " + CTRL + G",  hl.dsp.window.move({ out_of_group = true })) -- @ move window out of group
+hl.bind(mod .. " + ALT + G",  hl.dsp.group.next()) -- @ next window in group
+hl.bind(mod .. " + ALT + SHIFT + G", hl.dsp.group.prev()) -- @ previous window in group
+hl.bind(mod .. " + ALT + Left",  hl.dsp.window.move({ into_group = "left" })) -- @ move window into group on the left
+hl.bind(mod .. " + ALT + Right", hl.dsp.window.move({ into_group = "right" })) -- @ move window into group on the right
+hl.bind(mod .. " + ALT + Up",    hl.dsp.window.move({ into_group = "up" })) -- @ move window into group above
+hl.bind(mod .. " + ALT + Down",  hl.dsp.window.move({ into_group = "down" })) -- @ move window into group below
 
 -- focus (works in every layout)
 for _, dir in ipairs({ "left", "right", "up", "down" }) do

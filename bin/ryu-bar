@@ -1,0 +1,292 @@
+#!/usr/bin/env bash
+# ryu-bar: idle/fullscreen-aware bar with visibility modes and three styles.
+#   ryu-bar idle        mark the session idle (hypridle on-timeout)
+#   ryu-bar active      clear idle (hypridle on-resume)
+#   ryu-bar watch       daemon: follows Hyprland events for fullscreen changes
+#   ryu-bar toggle      flip bar visibility (Super + B)
+#   ryu-bar mode [auto|always|hidden]  get or set the persisted visibility mode
+#   ryu-bar style [full|minimal|pulse|toggle]  get or set the bar style (Super + Shift + B)
+#   ryu-bar menu        pick a visibility mode with rofi
+#   ryu-bar style menu  pick a bar style with rofi
+#   ryu-bar start|restart|reload  control the Waybar process (style-aware)
+#   ryu-bar status      print the tracked state
+set -u
+STATE="${XDG_RUNTIME_DIR:-/tmp}/ryu-bar.state"
+LOCK="${STATE}.lock"
+LOG="${XDG_RUNTIME_DIR:-/tmp}/ryu-bar.log"
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}"
+MODE_FILE="$CONF/ryu/bar.mode"
+STYLE_FILE="$CONF/ryu/bar.style"
+WB_DIR="$CONF/waybar"
+
+load() {
+  fullscreen=0 idle=0 hidden=0 pid="" mode="auto" style="full"
+  if [ -r "$MODE_FILE" ]; then
+    local m
+    m="$(head -1 "$MODE_FILE" 2>/dev/null)"
+    case "$m" in auto|always|hidden) mode="$m" ;; esac
+  fi
+  if [ -r "$STYLE_FILE" ]; then
+    local s
+    s="$(head -1 "$STYLE_FILE" 2>/dev/null)"
+    case "$s" in full|minimal|pulse) style="$s" ;; esac
+  fi
+  [ -f "$STATE" ] || return 0
+  while IFS='=' read -r k v; do
+    case "$k" in
+      fullscreen) fullscreen="$v" ;;
+      idle)       idle="$v" ;;
+      hidden)     hidden="$v" ;;
+      pid)        pid="$v" ;;
+    esac
+  done < "$STATE"
+}
+
+save() {
+  local tmp="${STATE}.tmp.$$"
+  printf 'fullscreen=%s\nidle=%s\nhidden=%s\npid=%s\n' "$fullscreen" "$idle" "$hidden" "$pid" > "$tmp" && mv -f "$tmp" "$STATE"
+}
+
+write_mode() {
+  mkdir -p "${MODE_FILE%/*}"
+  printf '%s\n' "$mode" > "$MODE_FILE"
+}
+
+write_style() {
+  mkdir -p "${STYLE_FILE%/*}"
+  printf '%s\n' "$style" > "$STYLE_FILE"
+}
+
+# Only signal Waybar when its real visibility differs from what it should be.
+reconcile() {
+  local cur_pid want changed=0
+  cur_pid="$(pgrep -x waybar 2>/dev/null | head -1)"
+  [ -n "$cur_pid" ] || return 0
+  if [ "$pid" != "$cur_pid" ]; then
+    # Waybar restarted: a fresh bar is visible, so reset the tracked flag.
+    pid="$cur_pid"; hidden=0; changed=1
+  fi
+  case "$mode" in
+    hidden) want=1 ;;
+    always) want=0 ;;
+    *)      want=0; if [ "$fullscreen" = 1 ] || [ "$idle" = 1 ]; then want=1; fi ;;
+  esac
+  if [ "$want" != "$hidden" ]; then
+    kill -USR1 "$cur_pid" 2>/dev/null || return 0
+    hidden="$want"; changed=1
+  fi
+  if [ "$changed" = 1 ]; then save; fi
+  return 0
+}
+
+with_lock() {
+  (
+    flock 9
+    load
+    "$@"
+  ) 9>"$LOCK"
+}
+
+set_idle()   { idle=1; reconcile; }
+set_active() { idle=0; reconcile; }
+
+notify() { notify-send -a ryu-bar "$1" "$2" 2>/dev/null || true; }
+
+set_mode() {
+  case "${1:-}" in
+    auto|always|hidden) mode="$1" ;;
+    *) echo "usage: ryu-bar mode auto|always|hidden" >&2; return 2 ;;
+  esac
+  write_mode
+  reconcile
+  notify "bar mode" "$mode"
+}
+
+toggle_bar() {
+  if [ "$hidden" = 1 ]; then mode=always; else mode=hidden; fi
+  write_mode
+  reconcile
+  notify "bar mode" "$mode"
+}
+
+spawn_waybar() {
+  local cfg="$WB_DIR/config.jsonc" css="$WB_DIR/style.css" np=""
+  case "$style" in
+    minimal)
+      if [ -f "$WB_DIR/config-minimal.jsonc" ] && [ -f "$WB_DIR/style-minimal.css" ]; then
+        cfg="$WB_DIR/config-minimal.jsonc"; css="$WB_DIR/style-minimal.css"
+      fi ;;
+    pulse)
+      if [ -f "$WB_DIR/config-pulse.jsonc" ] && [ -f "$WB_DIR/style-pulse.css" ]; then
+        cfg="$WB_DIR/config-pulse.jsonc"; css="$WB_DIR/style-pulse.css"
+      fi ;;
+  esac
+  # 9>&- keeps the state lock out of Waybar's inherited descriptors.
+  if [ -f "$cfg" ] && [ -f "$css" ]; then
+    (setsid waybar -c "$cfg" -s "$css" >/dev/null 2>&1 9>&- &)
+  else
+    (setsid waybar >/dev/null 2>&1 9>&- &)
+  fi
+  for _ in $(seq 1 40); do
+    np="$(pgrep -x waybar 2>/dev/null | head -1)"
+    [ -n "$np" ] && break
+    sleep 0.05
+  done
+  pid="${np:-}"; hidden=0
+  # Wait for the new bar to connect to the compositor before any SIGUSR1:
+  # signalling a Waybar that has not installed its handler yet kills it.
+  if [ -n "$pid" ]; then
+    if command -v hyprctl >/dev/null 2>&1; then
+      for _ in $(seq 1 40); do
+        hyprctl layers 2>/dev/null | grep -q "namespace: waybar, pid: $pid" && break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.05
+      done
+    else
+      sleep 0.3
+    fi
+    save
+  fi
+}
+
+stop_waybar() {
+  pkill -x waybar 2>/dev/null || true
+  for _ in $(seq 1 30); do pgrep -x waybar >/dev/null || break; sleep 0.05; done
+  if pgrep -x waybar >/dev/null; then pkill -9 -x waybar 2>/dev/null || true; sleep 0.1; fi
+  pid=""; hidden=0
+}
+
+start_bar() {
+  if pgrep -x waybar >/dev/null; then
+    reconcile
+  else
+    spawn_waybar
+    reconcile
+  fi
+}
+
+restart_bar() {
+  stop_waybar
+  spawn_waybar
+  reconcile
+}
+
+set_style() {
+  case "${1:-}" in
+    full|minimal|pulse) style="$1" ;;
+    *) echo "usage: ryu-bar style full|minimal|pulse|toggle|menu" >&2; return 2 ;;
+  esac
+  write_style
+  restart_bar
+  notify "bar style" "$style"
+}
+
+toggle_style() {
+  case "$style" in
+    full) set_style minimal ;;
+    minimal) set_style pulse ;;
+    *) set_style full ;;
+  esac
+}
+
+reload_bar() {
+  local p
+  p="$(pgrep -x waybar 2>/dev/null | head -1)"
+  [ -n "$p" ] && kill -USR2 "$p" 2>/dev/null || true
+}
+
+current_fullscreen() {
+  local out v
+  out="$(hyprctl activewindow -j 2>/dev/null)"
+  v="$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*"fullscreen": *\([0-9]*\).*/\1/p' | head -1)"
+  if [ "${v:-0}" -ge 2 ]; then echo 1; else echo 0; fi
+}
+
+update_fs() {
+  fullscreen="$(current_fullscreen)"
+  reconcile
+}
+
+watch_bar() {
+  command -v socat >/dev/null 2>&1 || { echo "ryu-bar: install socat" >&2; exit 1; }
+  command -v hyprctl >/dev/null 2>&1 || { echo "ryu-bar: hyprctl not found" >&2; exit 1; }
+  local sock="${XDG_RUNTIME_DIR:-/tmp}/hypr/${HYPRLAND_INSTANCE_SIGNATURE:-}/.socket2.sock"
+  : > "$LOG"
+  with_lock update_fs
+  while true; do
+    if [ -S "$sock" ]; then
+      # -T 10 reconnects when idle, which doubles as a periodic state sync.
+      socat -T 10 -U - "UNIX-CONNECT:$sock" 2>>"$LOG" | while IFS= read -r line; do
+        case "$line" in
+          fullscreen*|workspace*|focusedmon*|activewindow*|openwindow*|closewindow*|movewindow*|activespecial*|destroyworkspace*)
+            while read -r -t 0.05 _; do :; done
+            with_lock update_fs ;;
+        esac
+      done
+    fi
+    with_lock update_fs
+    sleep 0.3
+  done
+}
+
+menu_bar() {
+  local cur row pick opts
+  load; cur="$mode"; row=0
+  case "$cur" in always) row=1 ;; hidden) row=2 ;; esac
+  opts=""
+  case "$cur" in auto) opts+=$'●  auto — hide in fullscreen & when idle\n' ;; *) opts+=$'○  auto — hide in fullscreen & when idle\n' ;; esac
+  case "$cur" in always) opts+=$'●  always — keep the bar visible\n' ;; *) opts+=$'○  always — keep the bar visible\n' ;; esac
+  case "$cur" in hidden) opts+=$'●  hidden — keep the bar hidden\n' ;; *) opts+=$'○  hidden — keep the bar hidden\n' ;; esac
+  pick="$(printf '%s' "$opts" | rofi -dmenu -i -no-custom -theme "$HOME/.config/rofi/ryu.rasi" -p bar -selected-row "$row")" || exit 0
+  [ -n "$pick" ] || exit 0
+  case "$pick" in
+    *auto*) pick=auto ;;
+    *always*) pick=always ;;
+    *hidden*) pick=hidden ;;
+    *) exit 0 ;;
+  esac
+  with_lock set_mode "$pick"
+  exit 0
+}
+
+style_menu() {
+  local cur row pick opts f m p
+  load; cur="$style"
+  case "$cur" in minimal) row=1 ;; pulse) row=2 ;; *) row=0 ;; esac
+  f="○"; m="○"; p="○"
+  case "$cur" in full) f="●" ;; minimal) m="●" ;; pulse) p="●" ;; esac
+  opts="${f}  full — full-width flat glass bar"$'\n'"${m}  minimal — floating centred glass island"$'\n'"${p}  pulse — split glass capsules · live CPU + clock"$'\n'
+  pick="$(printf '%s' "$opts" | rofi -dmenu -i -no-custom -theme "$HOME/.config/rofi/ryu.rasi" -p "bar style" -selected-row "$row")" || exit 0
+  [ -n "$pick" ] || exit 0
+  case "$pick" in
+    *pulse*) pick=pulse ;;
+    *minimal*) pick=minimal ;;
+    *full*) pick=full ;;
+    *) exit 0 ;;
+  esac
+  with_lock set_style "$pick"
+  exit 0
+}
+
+case "${1:-status}" in
+  idle)    with_lock set_idle ;;
+  active)  with_lock set_active ;;
+  watch)   watch_bar ;;
+  toggle)  with_lock toggle_bar ;;
+  start)   with_lock start_bar ;;
+  restart) with_lock restart_bar ;;
+  reload)  reload_bar ;;
+  mode)
+    if [ -n "${2:-}" ]; then with_lock set_mode "$2"
+    else load; printf '%s\n' "$mode"; fi ;;
+  style)
+    case "${2:-}" in
+      "")     load; printf '%s\n' "$style" ;;
+      menu)   style_menu ;;
+      toggle|next) with_lock toggle_style ;;
+      *)      with_lock set_style "$2" ;;
+    esac ;;
+  menu)    menu_bar ;;
+  status)  load; printf 'waybar=%s style=%s mode=%s fullscreen=%s idle=%s hidden=%s\n' "${pid:-?}" "$style" "$mode" "$fullscreen" "$idle" "$hidden" ;;
+  *) echo "usage: ryu-bar idle|active|watch|toggle|mode [auto|always|hidden]|style [full|minimal|pulse|toggle|menu]|start|restart|reload|menu|status" >&2; exit 2 ;;
+esac

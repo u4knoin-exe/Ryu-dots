@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ryu-ws <n>: JSON for Waybar's workspace button n (class: active / occupied / empty).
-# Pure bash builtins: no process is spawned, so five buttons refresh instantly on every workspace change.
+# Pure bash builtins: no process is spawned, so nine buttons refresh instantly on every workspace change.
 n="${1:?usage: ryu-ws <n>}"
 STATE="${XDG_RUNTIME_DIR:-/tmp}/ryu-ws.state"
 active=1; occupied=""

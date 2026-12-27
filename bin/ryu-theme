@@ -7,8 +7,44 @@ set -u
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 PAL="$REPO/theme/palette.env"
 CUR="$HOME/.cache/ryu-wall/current"
+THEME_WALLS="$HOME/.cache/ryu-wall/themes"
 
 setkey() { if grep -q "^$1=" "$PAL"; then sed -i -E "s|^$1=.*|$1=$2|" "$PAL"; else printf '%s=%s\n' "$1" "$2" >> "$PAL"; fi; }
+
+# wallpaper that belongs to a palette: the last one used with it, else a bundled match
+remember_wall() {
+  local t="${1:-}" img
+  [ -n "$t" ] || return 0
+  img="$(cat "$CUR" 2>/dev/null)"
+  [ -n "$img" ] && [ -f "$img" ] || return 0
+  mkdir -p "$THEME_WALLS"
+  printf '%s\n' "$img" > "$THEME_WALLS/$t"
+}
+
+wall_for_theme() {
+  local name="$1" saved f d
+  saved="$(head -1 "$THEME_WALLS/$name" 2>/dev/null)"
+  if [ -n "$saved" ] && [ -f "$saved" ]; then printf '%s\n' "$saved"; return 0; fi
+  case "$name" in
+    ember)  f=ryu-ember.jpg ;;
+    ocean)  f=ryu-tide.jpg ;;
+    amoled) f=ryu-ink.jpg ;;
+    mono|sakura|light) f=ryu-glass.jpg ;;
+    *) return 1 ;;
+  esac
+  for d in "$HOME/Pictures/Wallpapers" "$REPO/wallpapers"; do
+    [ -f "$d/$f" ] && { printf '%s\n' "$d/$f"; return 0; }
+  done
+  return 1
+}
+
+switch_wall() {
+  local target cur
+  target="$(wall_for_theme "$1")" || return 0
+  cur="$(cat "$CUR" 2>/dev/null)"
+  [ "$target" = "$cur" ] && return 0
+  "$REPO/bin/ryu-wall" --set "$target" >/dev/null 2>&1 || true
+}
 
 load_palette() {
   local src="$REPO/theme/palettes/$1.env" k v
@@ -47,10 +83,12 @@ tint() {
 apply_wall() {
   local out
   out="$(tint)" || return 1
+  remember_wall "$(sed -n 's/^theme=//p' "$PAL" | head -1)"
   load_palette mono
   # shellcheck disable=SC2086
   set -- $out
   setkey accent "$1"; setkey accent2 "$2"; setkey accent_dim "$3"; setkey theme wall
+  setkey desc "accents tinted from the current wallpaper"
   "$REPO/theme/apply.sh" >/dev/null
   notify-send "theme" "wall tint #$1" 2>/dev/null
   echo "theme: wall (accent #$1)"
@@ -62,11 +100,30 @@ case "${1:-}" in
     exit 0 ;;
 esac
 
-names="$(find "$REPO/theme/palettes" -name '*.env' -exec basename {} .env \; | sort; echo wall)"
-name="${1:-$(printf '%s\n' "$names" | rofi -dmenu -i -no-custom -theme "$HOME/.config/rofi/power.rasi" -p theme)}"
+if [ -n "${1:-}" ]; then
+  name="$1"
+else
+  names=(); rows=(); muted="$(sed -n 's/^muted=//p' "$PAL" | head -1)"; accent="$(sed -n 's/^accent=//p' "$PAL" | head -1)"
+  for f in "$REPO"/theme/palettes/*.env; do
+    n="$(basename "$f" .env)"
+    a="$(sed -n 's/^accent=//p' "$f" | head -1)"
+    d="$(sed -n 's/^desc=//p' "$f" | head -1)"
+    d="${d//&/&amp;}"; d="${d//</&lt;}"; d="${d//>/&gt;}"
+    names+=("$n")
+    rows+=("<span foreground='#${a:-ffffff}'>■</span>  <b>${n}</b>  <span foreground='#${muted:-888888}'>${d}</span>")
+  done
+  names+=("wall")
+  rows+=("<span foreground='#${accent:-ffffff}'>◐</span>  <b>wall</b>  <span foreground='#${muted:-888888}'>tint the accents from your wallpaper</span>")
+  idx="$(printf '%s\n' "${rows[@]}" | rofi -dmenu -i -no-custom -markup-rows -format i -theme "$HOME/.config/rofi/ryu.rasi" -p theme \
+    -theme-str "window {width: 520px;} element selected.normal { background-color: #${accent:-e8e8e8}2e; text-color: @fg; border: 1px; border-color: #${accent:-e8e8e8}; }")" || exit 0
+  [[ "$idx" =~ ^[0-9]+$ ]] || exit 0
+  name="${names[$idx]}"
+fi
 [ -n "$name" ] || exit 0
 if [ "$name" = wall ]; then apply_wall; exit $?; fi
+remember_wall "$(sed -n 's/^theme=//p' "$PAL" | head -1)"
 load_palette "$name" || { echo "no such palette: $name" >&2; exit 1; }
+switch_wall "$name"
 "$REPO/theme/apply.sh" >/dev/null
 notify-send "theme" "$name" 2>/dev/null
 echo "theme: $name"

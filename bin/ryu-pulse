@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# ryu-pulse: live CPU sparkline + memory readout for the Pulse bar style.
+# Streams one JSON line per second; click opens btop, right-click opens the control center.
+set -u
+HYPR_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
+REPO="$(cd "$(dirname "$(readlink -f "$HYPR_CONFIG/animations.lua" 2>/dev/null)")/../.." 2>/dev/null && pwd)" || REPO=""
+PAL="${REPO:+$REPO/theme/palette.env}"
+
+load_palette() {
+  accent=d4d4d4; accent2=ffffff; fg=e8e8e8; muted=7a7a7a; accent_dim=5a5a5a; yellow=c9b98a; red=c97b7b
+  [ -r "$PAL" ] || return 0
+  local k v
+  while IFS='=' read -r k v; do
+    case "$k" in
+      accent|accent2|fg|muted|accent_dim|yellow|red) printf -v "$k" '%s' "$v" ;;
+    esac
+  done < "$PAL"
+}
+load_palette
+
+CPU_TOTAL=0
+CPU_IDLE=0
+cpu_sample() {
+  local _cpu u n s i w irq sirq steal _rest
+  read -r _cpu u n s i w irq sirq steal _rest < /proc/stat || { CPU_TOTAL=0; CPU_IDLE=0; return 0; }
+  CPU_IDLE=$((i + w))
+  CPU_TOTAL=$((u + n + s + i + w + irq + sirq + steal))
+}
+
+read_mem() {
+  local key val rest total=0 avail=0 free=0
+  while read -r key val rest; do
+    case "$key" in
+      MemTotal:)     total="$val" ;;
+      MemAvailable:) avail="$val" ;;
+      MemFree:)      free="$val" ;;
+    esac
+  done < /proc/meminfo
+  [ "$avail" -gt 0 ] || avail="$free"
+  MEM_TOTAL_KB="$total"
+  MEM_USED_KB=0
+  MEM_PCT=0
+  if [ "$total" -gt 0 ]; then
+    MEM_USED_KB=$((total - avail))
+    MEM_PCT=$((MEM_USED_KB * 100 / total))
+  fi
+}
+
+gib() { # KiB -> "x.y"
+  local tenths=$(( ($1 * 10 + 524288) / 1048576 ))
+  printf '%d.%d' $((tenths / 10)) $((tenths % 10))
+}
+
+spark_chars=(▁ ▂ ▃ ▄ ▅ ▆ ▇ █)
+hist=()
+render() {
+  local p idx spark="" spark_c cpu_c cpu_s mem_s used_s total_s
+  for p in "${hist[@]}"; do
+    if [ "$p" -le 0 ]; then idx=0
+    elif [ "$p" -le 3 ]; then idx=1
+    elif [ "$p" -le 7 ]; then idx=2
+    elif [ "$p" -le 12 ]; then idx=3
+    elif [ "$p" -le 22 ]; then idx=4
+    elif [ "$p" -le 38 ]; then idx=5
+    elif [ "$p" -le 60 ]; then idx=6
+    else idx=7; fi
+    spark+="${spark_chars[$idx]}"
+  done
+  spark_c="$accent"; cpu_c="$fg"
+  if [ "$CPU_PCT" -ge 85 ]; then spark_c="$red"; cpu_c="$red"
+  elif [ "$CPU_PCT" -ge 60 ]; then spark_c="$yellow"; cpu_c="$yellow"; fi
+  printf -v cpu_s '%02d%%' "$CPU_PCT"
+  printf -v mem_s '%02d%%' "$MEM_PCT"
+  used_s="$(gib "$MEM_USED_KB")"
+  total_s="$(gib "$MEM_TOTAL_KB")"
+  text="<span foreground='#${muted}'>CPU</span> <span foreground='#${spark_c}'>${spark}</span> <span foreground='#${cpu_c}'>${cpu_s}</span> <span foreground='#${accent_dim}'>│</span> <span foreground='#${muted}'>RAM</span> <span foreground='#${accent2}'>${mem_s}</span>"
+  OUT="{\"text\":\"${text}\",\"tooltip\":\"CPU ${cpu_s} · RAM ${mem_s} (${used_s} / ${total_s} GiB) · click: btop · right-click: control center\"}"
+}
+
+CPU_PCT=0
+MEM_TOTAL_KB=0
+MEM_USED_KB=0
+MEM_PCT=0
+cpu_sample; prev_total="$CPU_TOTAL"; prev_idle="$CPU_IDLE"
+sleep 0.35
+cpu_sample
+dt=$((CPU_TOTAL - prev_total)); di=$((CPU_IDLE - prev_idle))
+if [ "$dt" -gt 0 ]; then CPU_PCT=$(( (dt - di) * 100 / dt )); else CPU_PCT=0; fi
+[ "$CPU_PCT" -ge 0 ] || CPU_PCT=0
+[ "$CPU_PCT" -le 100 ] || CPU_PCT=100
+prev_total="$CPU_TOTAL"; prev_idle="$CPU_IDLE"
+for _ in {1..10}; do hist+=("$CPU_PCT"); done
+read_mem
+render
+last="$OUT"
+printf '%s\n' "$OUT"
+
+tick=0
+while true; do
+  sleep 1
+  tick=$((tick + 1))
+  if [ $((tick % 10)) -eq 0 ]; then load_palette; fi
+  cpu_sample
+  dt=$((CPU_TOTAL - prev_total)); di=$((CPU_IDLE - prev_idle))
+  if [ "$dt" -gt 0 ]; then CPU_PCT=$(( (dt - di) * 100 / dt )); else CPU_PCT=0; fi
+  [ "$CPU_PCT" -ge 0 ] || CPU_PCT=0
+  [ "$CPU_PCT" -le 100 ] || CPU_PCT=100
+  prev_total="$CPU_TOTAL"; prev_idle="$CPU_IDLE"
+  hist+=("$CPU_PCT")
+  if [ "${#hist[@]}" -gt 10 ]; then hist=("${hist[@]:1}"); fi
+  read_mem
+  render
+  if [ "$OUT" != "$last" ]; then printf '%s\n' "$OUT"; last="$OUT"; fi
+done

@@ -18,6 +18,17 @@ mkdir -p "$THUMBS" "$WALL_DIR"
 
 ensure_daemon() { awww query >/dev/null 2>&1 || { (setsid awww-daemon >/dev/null 2>&1 &); sleep 0.5; }; }
 
+# remember the wallpaper under the active palette so ryu-theme can restore it later
+record_theme() {
+  local hypr repo theme
+  hypr="$(dirname "$(readlink -f "$HOME/.config/hypr/animations.lua" 2>/dev/null)")"
+  repo="$(cd "$hypr/../.." 2>/dev/null && pwd)" || return 0
+  theme="$(sed -n 's/^theme=//p' "$repo/theme/palette.env" 2>/dev/null | head -1)"
+  [ -n "$theme" ] || return 0
+  mkdir -p "$CACHE/themes"
+  printf '%s\n' "$1" > "$CACHE/themes/$theme"
+}
+
 apply() {
   if command -v awww >/dev/null 2>&1; then
     ensure_daemon
@@ -31,6 +42,7 @@ apply() {
     notify-send "ryu-wall" "install awww or swaybg"; return 1
   fi
   printf '%s\n' "$1" > "$CACHE/current"
+  record_theme "$1"
   command -v ryu-theme >/dev/null 2>&1 && ryu-theme --retint-if-wall >/dev/null 2>&1
   return 0
 }
@@ -44,9 +56,17 @@ start_auto() {
 # ---- login path: nothing slow here ----
 if [ "${1:-}" = "--restore" ]; then
   cur="$(cat "$CACHE/current" 2>/dev/null)"
-  [ -f "$cur" ] && apply "$cur"
+  if [ -z "$cur" ] || [ ! -f "$cur" ]; then
+    # first login after install: pick the first bundled wallpaper so the desktop is never left black
+    cur="$(find "$WALL_DIR" -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \) | sort | head -1)"
+  fi
+  [ -n "$cur" ] && [ -f "$cur" ] && apply "$cur"
   [ -f "$AUTO" ] && start_auto
   exit 0
+fi
+if [ "${1:-}" = "--set" ]; then
+  [ -n "${2:-}" ] && [ -f "$2" ] || { echo "usage: ryu-wall --set <image>" >&2; exit 1; }
+  apply "$2"; exit 0
 fi
 if [ "${1:-}" = "--auto-loop" ]; then
   echo $$ > "$PIDF"
@@ -77,8 +97,8 @@ case "${1:-}" in
     [ "$n" -eq 0 ] && { notify-send "ryu-wall" "No images in $WALL_DIR"; exit 1; }
     pick=$((RANDOM % n)); [ "$n" -gt 1 ] && [ "$pick" -eq "$curidx" ] && pick=$(( (pick + 1 + RANDOM % (n - 1)) % n ))
     apply "${files[pick]}"; exit 0 ;;
-  --next) [ "$n" -gt 0 ] && apply "${files[(curidx + 1) % n]}"; exit 0 ;;
-  --prev) [ "$n" -gt 0 ] && apply "${files[(curidx - 1 + n) % n]}"; exit 0 ;;
+  --next) [ "$n" -gt 0 ] || { notify-send "ryu-wall" "No images in $WALL_DIR"; exit 1; }; apply "${files[(curidx + 1) % n]}"; exit 0 ;;
+  --prev) [ "$n" -gt 0 ] || { notify-send "ryu-wall" "No images in $WALL_DIR"; exit 1; }; apply "${files[(curidx - 1 + n) % n]}"; exit 0 ;;
 esac
 
 if [ "$n" -eq 0 ]; then notify-send "ryu-wall" "Put images in $WALL_DIR"; exit 1; fi
@@ -86,7 +106,8 @@ if [ "$n" -eq 0 ]; then notify-send "ryu-wall" "Put images in $WALL_DIR"; exit 1
 # thumbnail path from the file path (pure bash); regenerate when the image is newer
 thumb_of() {
   local k="${1//[^A-Za-z0-9._-]/_}"
-  [ "${#k}" -gt 170 ] && k="${k: -170}"
+  # keep the directory prefix too, so two folders with the same file name never collide
+  [ "${#k}" -gt 170 ] && k="${k:0:120}_${k: -49}"
   THUMB="$THUMBS/$k.png"
 }
 IM="$(command -v magick || command -v convert)"

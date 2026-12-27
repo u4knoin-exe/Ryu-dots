@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+# ryu-waifu: anime waifu logo picker / fetcher / generator for fastfetch.
+#   ryu-waifu                  picker (film strip)
+#   ryu-waifu --random         random local waifu
+#   ryu-waifu --fetch          download a random SFW waifu (nekos.best)
+#   ryu-waifu --generate [txt] generate a new waifu portrait (Pollinations) and use it
+#   ryu-waifu --set <file|name> use any image or a library name
+#   ryu-waifu --list           list local library
+#   ryu-waifu --current        print active logo source
+set -u
+
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/ryu/waifu"
+CURRENT="$CACHE/current.png"
+SOURCE_FILE="$CACHE/current.source"
+THUMBS="$CACHE/thumbs"
+BUILTIN="${XDG_DATA_HOME:-$HOME/.local/share}/ryu/waifus"
+USERDIR="$HOME/Pictures/Waifus"
+IM="$(command -v magick || command -v convert || true)"
+UA="Ryu-dots/1.0 (personal dotfiles)"
+mkdir -p "$CACHE" "$THUMBS" "$USERDIR"
+
+die() { printf 'ryu-waifu: %s\n' "$*" >&2; exit 1; }
+notify() { notify-send "waifu" "$*" 2>/dev/null || true; }
+
+image_exts=(png jpg jpeg webp gif avif)
+
+is_image() {
+  local ext="${1##*.}"
+  ext="${ext,,}"
+  local e
+  for e in "${image_exts[@]}"; do [ "$ext" = "$e" ] && return 0; done
+  return 1
+}
+
+ensure_default() {
+  [ -f "$CURRENT" ] && return 0
+  local f d
+  for d in "$BUILTIN" "$USERDIR"; do
+    [ -d "$d" ] || continue
+    while IFS= read -r -d '' f; do
+      apply_file "$f" "Alya" quiet
+      return 0
+    done < <(find -L "$d" -maxdepth 1 -type f -print0 2>/dev/null | sort -z)
+  done
+  return 1
+}
+
+list_files() {
+  local d
+  for d in "$BUILTIN" "$USERDIR"; do
+    [ -d "$d" ] || continue
+    find -L "$d" -maxdepth 1 -type f -print0 2>/dev/null | sort -z | while IFS= read -r -d '' f; do
+      is_image "$f" && printf '%s\n' "$f"
+    done
+  done
+}
+
+name_of() { local n="${1##*/}"; printf '%s' "${n%.*}"; }
+
+apply_file() {
+  local src="$1" label="${2:-$(name_of "$1")}" quiet="${3:-}"
+  [ -f "$src" ] || die "not a file: $src"
+  is_image "$src" || die "not an image: $src"
+  local tmp="$CACHE/current.tmp.png"
+  if [ -n "$IM" ]; then
+    "$IM" "$src" -auto-orient -resize '512x512>' -strip "PNG32:$tmp" 2>/dev/null || cp -f "$src" "$tmp"
+  else
+    cp -f "$src" "$tmp"
+  fi
+  mv -f "$tmp" "$CURRENT"
+  printf '%s\n' "$src" > "$SOURCE_FILE"
+  [ -n "$quiet" ] || notify "$label"
+  [ -n "$quiet" ] || printf '%s\n' "$label"
+}
+
+thumb_of() {
+  local f="$1" k="${1//[^A-Za-z0-9._-]/_}"
+  [ "${#k}" -gt 170 ] && k="${k:0:120}_${k: -49}"
+  THUMB="$THUMBS/$k.png"
+}
+
+pick() {
+  ensure_default || die "no waifu images found in $BUILTIN or $USERDIR"
+  local files=() labels=() thumbs=() f cur_src="" i curidx=0 thumb label
+  mapfile -t files < <(list_files)
+  [ "${#files[@]}" -gt 0 ] || die "no waifu images found"
+  [ -f "$SOURCE_FILE" ] && cur_src="$(<"$SOURCE_FILE")"
+  for i in "${!files[@]}"; do
+    f="${files[i]}"
+    [ "$f" = "$cur_src" ] && curidx=$i
+    thumb_of "$f"; thumb="$THUMB"
+    if [ "$IM" ] && { [ ! -f "$thumb" ] || [ "$f" -nt "$thumb" ]; }; then
+      "$IM" "$f" -thumbnail '360x360^' -gravity center -extent 360x360 "$thumb" 2>/dev/null || cp -f "$f" "$thumb"
+    fi
+    [ -f "$thumb" ] || thumb="$f"
+    label="$(name_of "$f")"
+    [ "$i" -eq "$curidx" ] && label="● $label"
+    labels+=("$label"); thumbs+=("$thumb")
+  done
+  local idx rc
+  idx="$(for i in "${!files[@]}"; do
+      printf '%s\0icon\x1f%s\n' "${labels[i]}" "${thumbs[i]}"
+    done | rofi -dmenu -i -show-icons -format i -p "waifu" \
+      -selected-row "$curidx" \
+      -mesg "fastfetch logo  ·  enter apply  ·  alt+r random  ·  ${#files[@]} local" \
+      -kb-custom-1 "Alt+r" \
+      -theme "$HOME/.config/rofi/wall-strip.rasi" \
+      -theme-str 'entry { placeholder: "search waifus"; } element-icon { size: 200px; } listview { lines: 5; }')"
+  rc=$?
+  [ "$rc" -eq 10 ] && { random_local; exit 0; }
+  [ -z "${idx:-}" ] && exit 0
+  apply_file "${files[$idx]}"
+}
+
+random_local() {
+  ensure_default || die "no waifu images found"
+  local files=() f cand=() cur_src="" i
+  mapfile -t files < <(list_files)
+  [ "${#files[@]}" -gt 0 ] || die "no waifu images found"
+  [ -f "$SOURCE_FILE" ] && cur_src="$(<"$SOURCE_FILE")"
+  for f in "${files[@]}"; do [ "$f" = "$cur_src" ] || cand+=("$f"); done
+  [ "${#cand[@]}" -gt 0 ] || cand=("${files[@]}")
+  i=$(( RANDOM % ${#cand[@]} ))
+  apply_file "${cand[$i]}"
+}
+
+fetch_random() {
+  local json url artist ext out
+  json="$(curl -fsSL --max-time 25 -H "User-Agent: $UA" 'https://nekos.best/api/v2/waifu?amount=1' 2>/dev/null)" || return 1
+  url="$(printf '%s' "$json" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p' | head -1)"
+  [ -n "$url" ] || return 1
+  artist="$(printf '%s' "$json" | sed -n 's/.*"artist_name":"\([^"]*\)".*/\1/p' | head -1)"
+  ext="${url##*.}"; ext="${ext%%\?*}"; ext="${ext,,}"
+  case "$ext" in png|jpg|jpeg|webp|gif) ;; *) ext=png ;; esac
+  out="$USERDIR/fetched-$(date +%Y%m%d-%H%M%S).$ext"
+  curl -fsSL --max-time 40 -H "User-Agent: $UA" -o "$out" "$url" 2>/dev/null || return 1
+  [ -s "$out" ] || { rm -f "$out"; return 1; }
+  apply_file "$out" "fetched${artist:+ · $artist}" quiet
+  notify "fetched${artist:+ · $artist}"
+  printf '%s\n' "$out"
+}
+
+generate_prompt() {
+  local extra="$*" prompt
+  if [ -n "$extra" ]; then
+    prompt="$extra, anime waifu portrait, 2D anime illustration, clean cel shading, crisp lineart, safe for work, fully clothed, no text, no watermark"
+  else
+    prompt="2D anime illustration, cute anime waifu portrait, long silver hair, blue eyes, calm smile, dark charcoal background, clean cel shading, crisp lineart, bust shot, safe for work, fully clothed school uniform, no text, no watermark"
+  fi
+  printf '%s' "$prompt"
+}
+
+generate_waifu() {
+  local prompt enc url seed out
+  prompt="$(generate_prompt "$@")"
+  if command -v python3 >/dev/null 2>&1; then
+    enc="$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$prompt")"
+  else
+    enc="$(printf '%s' "$prompt" | sed 's/ /%20/g; s/,/%2C/g')"
+  fi
+  seed=$(( RANDOM * 32768 + RANDOM ))
+  url="https://image.pollinations.ai/prompt/${enc}?width=768&height=768&nologo=true&seed=${seed}"
+  out="$USERDIR/generated-$(date +%Y%m%d-%H%M%S).jpg"
+  notify "generating waifu…"
+  if ! curl -fsSL --max-time 120 -H "User-Agent: $UA" -o "$out" "$url" 2>/dev/null || [ ! -s "$out" ]; then
+    rm -f "$out"
+    die "generation failed (network?); try --fetch or --random"
+  fi
+  apply_file "$out" "generated" quiet
+  notify "generated · saved to ${out##*/}"
+  printf '%s\n' "$out"
+}
+
+set_by_name() {
+  local arg="$1" f base
+  if [ -f "$arg" ]; then apply_file "$arg"; return 0; fi
+  while IFS= read -r f; do
+    base="$(name_of "$f")"
+    if [ "${base,,}" = "${arg,,}" ] || [ "${f##*/}" = "$arg" ]; then apply_file "$f"; return 0; fi
+  done < <(list_files)
+  die "no such waifu or file: $arg"
+}
+
+list_all() {
+  ensure_default >/dev/null 2>&1 || true
+  local cur_src="" f n
+  [ -f "$SOURCE_FILE" ] && cur_src="$(<"$SOURCE_FILE")"
+  while IFS= read -r f; do
+    n="$(name_of "$f")"
+    if [ "$f" = "$cur_src" ]; then printf '● %-24s %s\n' "$n" "$f"; else printf '  %-24s %s\n' "$n" "$f"; fi
+  done < <(list_files)
+}
+
+usage() {
+  sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+case "${1:-}" in
+  "") pick ;;
+  --pick) pick ;;
+  --random) random_local ;;
+  --fetch)
+    fetch_random || die "fetch failed (network?); try --random"
+    ;;
+  --generate|--gen)
+    shift
+    generate_waifu "$@"
+    ;;
+  --set)
+    shift
+    [ $# -ge 1 ] || die "--set needs an image path or name"
+    set_by_name "$1"
+    ;;
+  --list) list_all ;;
+  --current)
+    ensure_default >/dev/null 2>&1 || true
+    [ -f "$SOURCE_FILE" ] && cat "$SOURCE_FILE" || die "no waifu logo selected"
+    ;;
+  --preview) ensure_default >/dev/null 2>&1 || true; exec fastfetch ;;
+  -h|--help) usage ;;
+  *) set_by_name "$1" ;;
+esac

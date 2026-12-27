@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# ryu-media: Waybar now-playing module (custom/media).
+# Streams one JSON line per second while a player is active; prints empty
+# text when nothing is playing so Waybar hides the module.
+#   ryu-media            full: icon, bold title, artist, progress bar, elapsed/total
+#   ryu-media --compact  slim: icon, bold title, mini progress bar
+set -u
+COMPACT=0
+case "${1:-}" in --compact|-c) COMPACT=1 ;; esac
+
+HYPR_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
+REPO="$(cd "$(dirname "$(readlink -f "$HYPR_CONFIG/animations.lua" 2>/dev/null)")/../.." 2>/dev/null && pwd)" || REPO=""
+PAL="${REPO:+$REPO/theme/palette.env}"
+
+load_palette() {
+  accent=d4d4d4; fg=e8e8e8; muted=7a7a7a; accent_dim=5a5a5a
+  [ -r "$PAL" ] || return 0
+  local k v
+  while IFS='=' read -r k v; do
+    case "$k" in
+      accent|fg|muted|accent_dim) printf -v "$k" '%s' "$v" ;;
+    esac
+  done < "$PAL"
+}
+load_palette
+
+# playerctld makes `playerctl` follow the active player.
+if command -v playerctl >/dev/null 2>&1 && command -v playerctld >/dev/null 2>&1 && ! pgrep -x playerctld >/dev/null 2>&1; then
+  (setsid playerctld >/dev/null 2>&1 &)
+fi
+
+esc() {
+  local s="$1"
+  s="${s//&/&amp;}"; s="${s//</&lt;}"; s="${s//>/&gt;}"
+  printf '%s' "$s"
+}
+clean() {
+  local s="${1:-}"
+  s="${s//$'\n'/ }"; s="${s//$'\r'/ }"; s="${s//$'\t'/ }"
+  while [[ "$s" == *"  "* ]]; do s="${s//  / }"; done
+  s="${s#"${s%%[![:space:]]*}"}"; s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+trunc() {
+  local s="$1" max="$2"
+  if [ "${#s}" -le "$max" ]; then printf '%s' "$s"; else printf '%s…' "${s:0:$((max - 1))}"; fi
+}
+digits() {
+  local s="${1:-}"; s="${s//[^0-9]/}"; s="${s#0}"; [ -n "$s" ] || s=0
+  [ "${#s}" -gt 15 ] && s="${s:0:15}"
+  printf '%s' "$s"
+}
+fmt_time() {
+  local secs=$(( $(digits "$1") / 1000000 ))
+  printf '%d:%02d' $((secs / 60)) $((secs % 60))
+}
+bar_n() { # pos len width -> filled cell count
+  local pos len width="$3" n=0
+  pos="$(digits "${1:-0}")"; len="$(digits "${2:-0}")"
+  if [ "$len" -gt 0 ]; then
+    n=$(( (pos * width + len / 2) / len ))
+    [ "$n" -lt 0 ] && n=0; [ "$n" -gt "$width" ] && n="$width"
+  fi
+  printf '%s' "$n"
+}
+bar_plain() { # pos len width
+  local n width="$3" a b
+  n="$(bar_n "${1:-0}" "${2:-0}" "$width")"
+  printf -v a '%*s' "$n" ''; a="${a// /▰}"
+  printf -v b '%*s' "$((width - n))" ''; b="${b// /▱}"
+  printf '%s%s' "$a" "$b"
+}
+bar_markup() { # pos len width played_color rest_color
+  local n width="$3" a b
+  n="$(bar_n "${1:-0}" "${2:-0}" "$width")"
+  printf -v a '%*s' "$n" ''; a="${a// /▰}"
+  printf -v b '%*s' "$((width - n))" ''; b="${b// /▱}"
+  if [ "$n" -gt 0 ]; then printf "<span foreground='#%s'>%s</span>" "$4" "$a"; fi
+  if [ "$n" -lt "$width" ]; then printf "<span foreground='#%s'>%s</span>" "$5" "$b"; fi
+}
+jesc() {
+  local s="$1"
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
+  printf '%s' "$s"
+}
+sep=$'\x1f'
+last=""
+emit_hidden() {
+  local out='{"text":"","tooltip":"","class":"stopped"}'
+  if [ "$out" != "$last" ]; then printf '%s\n' "$out"; last="$out"; fi
+}
+
+tick=0
+while true; do
+  if [ $((tick % 10)) -eq 0 ]; then load_palette; fi
+  tick=$((tick + 1))
+
+  line="$(playerctl metadata --format "{{status}}${sep}{{title}}${sep}{{artist}}${sep}{{album}}${sep}{{position}}${sep}{{mpris:length}}${sep}{{playerName}}" 2>/dev/null | head -1)"
+  if [ -z "$line" ]; then emit_hidden; sleep 1; continue; fi
+  IFS="$sep" read -r status title artist album pos len player <<< "$line"
+  case "$status" in Playing|Paused) ;; *) emit_hidden; sleep 1; continue ;; esac
+
+  title="$(clean "${title:-}")"; artist="$(clean "${artist:-}")"; album="$(clean "${album:-}")"; player="$(clean "${player:-}")"
+  [ -n "$title" ] || title="${player:-Unknown track}"
+  pos="$(digits "${pos:-0}")"; len="$(digits "${len:-0}")"
+
+  if [ "$status" = Playing ]; then
+    icon="󰎈"; icolor="$accent"; tcolor="$fg"; class="playing"
+  else
+    icon="󰏤"; icolor="$muted"; tcolor="$muted"; class="paused"
+  fi
+
+  if [ "$len" -gt 0 ]; then
+    elapsed="$(fmt_time "$pos")"; total="$(fmt_time "$len")"
+    bar_c="$accent"; [ "$status" = Playing ] || bar_c="$muted"
+    if [ "$COMPACT" = 1 ]; then
+      text="<span foreground='#${icolor}'>${icon}</span> <span foreground='#${tcolor}' weight='bold'>$(esc "$(trunc "$title" 13)")</span>  $(bar_markup "$pos" "$len" 4 "$bar_c" "$accent_dim")"
+      tipline="$(bar_plain "$pos" "$len" 10)  ${elapsed} / ${total}"
+    else
+      bar="$(bar_markup "$pos" "$len" 6 "$bar_c" "$accent_dim")"
+      artist_part=""
+      [ -n "$artist" ] && artist_part=" <span foreground='#${muted}'>· $(esc "$(trunc "$artist" 12)")</span>"
+      text="<span foreground='#${icolor}'>${icon}</span> <span foreground='#${tcolor}' weight='bold'>$(esc "$(trunc "$title" 24)")</span>${artist_part}  ${bar}  <span foreground='#${muted}'>${elapsed}/${total}</span>"
+      tipline="$(bar_plain "$pos" "$len" 10)  ${elapsed} / ${total}"
+    fi
+  else
+    if [ "$COMPACT" = 1 ]; then
+      text="<span foreground='#${icolor}'>${icon}</span> <span foreground='#${tcolor}' weight='bold'>$(esc "$(trunc "$title" 13)")</span>"
+    else
+      artist_part=""
+      [ -n "$artist" ] && artist_part=" <span foreground='#${muted}'>· $(esc "$(trunc "$artist" 12)")</span>"
+      text="<span foreground='#${icolor}'>${icon}</span> <span foreground='#${tcolor}' weight='bold'>$(esc "$(trunc "$title" 24)")</span>${artist_part}  <span foreground='#${muted}'>live</span>"
+    fi
+    tipline="live stream"
+  fi
+
+  tip="$title"
+  if [ -n "$artist" ] || [ -n "$album" ]; then
+    sub=""
+    [ -n "$artist" ] && sub="$artist"
+    [ -n "$album" ] && sub="${sub:+$sub — }$album"
+    tip="$tip"$'\n'"$sub"
+  fi
+  tip="$tip"$'\n'"$tipline · $status${player:+ · $player}"
+  tip="$tip"$'\n'"click play/pause · right next · scroll seek ±5s"
+  etip="$(esc "$tip")"
+
+  out="{\"text\":\"$(jesc "$text")\",\"tooltip\":\"$(jesc "$etip")\",\"class\":\"$class\"}"
+  if [ "$out" != "$last" ]; then printf '%s\n' "$out"; last="$out"; fi
+  sleep 1
+done

@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# ryu-cava: toggle a compact glass cava visualizer strip.
+# It closes itself after ~20 seconds without audio (override: RYU_CAVA_IDLE_SECS).
+set -u
+PIDF="${XDG_RUNTIME_DIR:-/tmp}/ryu-cava.pid"
+CLASS="ryu-cava"
+IDLE_SECS="${RYU_CAVA_IDLE_SECS:-20}"
+
+alive() {
+  local pid="${1:-}"
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  ps -p "$pid" -o args= 2>/dev/null | grep -q -- "--class[= ]$CLASS"
+}
+
+is_open() {
+  local pid=""
+  [ -f "$PIDF" ] && pid="$(cat "$PIDF" 2>/dev/null)"
+  alive "$pid" && return 0
+  command -v hyprctl >/dev/null 2>&1 && hyprctl clients -j 2>/dev/null | grep -q "\"class\": \"$CLASS\""
+}
+
+close_cava() {
+  local pid=""
+  [ -f "$PIDF" ] && pid="$(cat "$PIDF" 2>/dev/null)"
+  if alive "$pid"; then kill "$pid" 2>/dev/null; fi
+  if command -v hyprctl >/dev/null 2>&1 && hyprctl clients -j 2>/dev/null | grep -q "\"class\": \"$CLASS\""; then
+    hyprctl dispatch "hl.dsp.window.close({ window = \"class:$CLASS\" })" >/dev/null 2>&1 || true
+    pkill -f -- "kitty.*--class[= ]$CLASS" 2>/dev/null || true
+  fi
+  rm -f "$PIDF"
+}
+
+audio_active() {
+  if command -v pactl >/dev/null 2>&1; then
+    pactl list sink-inputs 2>/dev/null | grep -Eq '^[[:space:]]*Corked: no'
+  elif command -v playerctl >/dev/null 2>&1; then
+    playerctl -a status 2>/dev/null | grep -q '^Playing$'
+  else
+    return 0
+  fi
+}
+
+monitor_cava() {
+  local pid="${1:-}" silent=0
+  while alive "$pid"; do
+    sleep 1
+    alive "$pid" || break
+    if audio_active; then silent=0; else silent=$((silent+1)); fi
+    if [ "$silent" -ge "$IDLE_SECS" ]; then
+      kill "$pid" 2>/dev/null
+      break
+    fi
+  done
+  [ -f "$PIDF" ] && [ "$(cat "$PIDF" 2>/dev/null)" = "$pid" ] && rm -f "$PIDF"
+}
+
+launch() {
+  command -v kitty >/dev/null 2>&1 && command -v cava >/dev/null 2>&1 || {
+    notify-send "visualizer" "kitty and cava are required" 2>/dev/null
+    exit 1
+  }
+  local pid
+  kitty --class "$CLASS" --title cava \
+    -o window_padding_width=18 \
+    -o background_opacity=0.40 \
+    -o dynamic_background_opacity=yes \
+    -o font_size=10 \
+    -o remember_window_size=no \
+    -o confirm_os_window_close=0 \
+    -o enable_audio_bell=no \
+    -o scrollback_lines=0 \
+    -e bash -c 'exec cava -p "$HOME/.config/cava/config"' >/dev/null 2>&1 &
+  pid=$!
+  printf '%s\n' "$pid" > "$PIDF"
+  setsid "$0" --monitor "$pid" >/dev/null 2>&1 &
+}
+
+case "${1:-toggle}" in
+  --monitor) monitor_cava "${2:-}"; exit 0 ;;
+  on)        is_open || launch ;;
+  off)       close_cava ;;
+  status)    if is_open; then echo on; else echo off; fi ;;
+  toggle|"")
+    if is_open; then close_cava; else launch; fi ;;
+  *) echo "usage: ryu-cava [toggle|on|off|status]" >&2; exit 2 ;;
+esac
