@@ -13,7 +13,10 @@ esc() { local s="$1"; s="${s//&/&amp;}"; s="${s//</&lt;}"; s="${s//>/&gt;}"; pri
 nbsp=$'\u00a0'
 row() {
   local col="$muted" label
-  case "$3" in on|true|auto|always|full|minimal|pulse|snappy|smooth|dwindle|scrolling|yes|"$accent") col="$accent" ;; esac
+  case "$3" in
+    off|no|false|none) ;;
+    on|true|auto|always|full|minimal|pulse|snappy|smooth|dwindle|scrolling|yes|"$accent"|crt|grain|bloom|paper|clock|album|cava|matrix|countdown|palette-show|on*) col="$accent" ;;
+  esac
   label="$(printf '%-15s' "$(esc "$2")")"; label="${label// /$nbsp}"
   printf '<span foreground="#%s">%s</span> %s<b><span foreground="#%s">%s</span></b>%s <span foreground="#%s">%s</span>' \
     "$accent" "$1" "$nbsp" "$fg" "$label" "$nbsp" "$col" "$(esc "$3")"
@@ -37,6 +40,10 @@ wait
 ssid="$(<"$tmp/ssid")"; dnd="$(<"$tmp/dnd")"; vol="$(<"$tmp/vol")"
 bt=""; [ -f "$tmp/bt" ] && bt="$(<"$tmp/bt")"
 cava_state="$("$BIN/ryu-cava" status 2>/dev/null)"; cava_state="${cava_state:-off}"
+shader_state="$("$BIN/ryu-shader" status 2>/dev/null)"; shader_state="${shader_state:-off}"
+board_state="$("$BIN/ryu-board" status 2>/dev/null)"; board_state="${board_state:-off}"
+now_state="$("$BIN/ryu-now" status 2>/dev/null)"; now_state="${now_state:-off}"
+saver_state="$("$BIN/ryu-saver" current 2>/dev/null)"; saver_state="${saver_state:-off}"
 
 items="$(row "󰖩" "Wi-Fi" "${ssid:-off}")"$'\n'
 if [ -n "$bt" ]; then items+="$(row "󰂯" "Bluetooth" "$bt")"$'\n'; fi
@@ -48,13 +55,18 @@ items+="$(row "󰕮" "Layout" "${lay:-?}")"$'\n'
 items+="$(row "▤" "Bar" "${bar_mode}")"$'\n'
 items+="$(row "▥" "Bar style" "${bar_style}")"$'\n'
 items+="$(row "▁" "Visualizer" "${cava_state}")"$'\n'
+items+="$(row "󰎆" "Now playing" "${now_state}")"$'\n'
+items+="$(row "󰃭" "Board" "${board_state}")"$'\n'
+items+="$(row "󰒲" "Screensaver" "${saver_state}")"$'\n'
+items+="$(row "󰘚" "Screen shader" "${shader_state}")"$'\n'
+items+="$(row "󰄾" "Boot splash" "preview")"$'\n'
 items+="$(row "󰏘" "Theme" "${theme:-?}")"$'\n'
 items+="$(row "󰈟" "Wallpaper" "picker")"$'\n'
 items+="$(row "󰙨" "Record screen" "region")"$'\n'
 items+="$(row "󰐥" "Power" "menu")"
 
 pick="$(printf '%s\n' "$items" | rofi -dmenu -i -no-custom -markup-rows -format s -theme "$HOME/.config/rofi/ryu.rasi" -p center \
-  -theme-str "window {width: 430px;} listview {lines: 14;} element selected.normal { background-color: #${accent}2e; text-color: @fg; border: 1px; border-color: #${accent}; }" | sed -e 's/<[^>]*>//g')"
+  -theme-str "window {width: 430px;} listview {lines: 19;} element selected.normal { background-color: #${accent}2e; text-color: @fg; border: 1px; border-color: #${accent}; }" | sed -e 's/<[^>]*>//g')"
 pick="${pick//$nbsp/ }"   # labels use fixed-width non-breaking spaces; match against plain words
 case "$pick" in
   *Wi-Fi*)      "$BIN/wifi-menu" ;;
@@ -67,6 +79,11 @@ case "$pick" in
   *"Bar style"*) "$BIN/ryu-bar" style menu ;;
   *Bar*)        "$BIN/ryu-bar" menu ;;
   *Visualizer*) "$BIN/ryu-cava" ;;
+  *"Now playing"*) "$BIN/ryu-now" ;;
+  *Board*)      "$BIN/ryu-board" ;;
+  *Screensaver*) "$BIN/ryu-saver" ;;
+  *"Screen shader"*) "$BIN/ryu-shader" ;;
+  *"Boot splash"*) "$BIN/ryu-splash" preview ;;
   *Theme*)      "$BIN/ryu-theme" ;;
   *Wallpaper*)  "$BIN/ryu-wall" ;;
   *Record*)     "$BIN/ryu-rec" ;;

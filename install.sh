@@ -23,7 +23,7 @@ LOG="${TMPDIR:-/tmp}/ryu-install-${STAMP}-$$.log"
 
 # ---------- package lists ----------
 PKGS_ARCH=(hyprland hyprlock hypridle hyprsunset xdg-desktop-portal-hyprland xdg-desktop-portal-gtk
-  waybar kitty rofi dunst libnotify libnewt thunar fastfetch starship btop socat
+  waybar kitty rofi dunst libnotify libnewt thunar fastfetch starship btop socat python3 ffmpeg
   playerctl brightnessctl wireplumber networkmanager
   wl-clipboard cliphist grim slurp imagemagick swaybg
   ttf-jetbrains-mono-nerd ttf-iosevka-nerd awww
@@ -31,14 +31,14 @@ PKGS_ARCH=(hyprland hyprlock hypridle hyprsunset xdg-desktop-portal-hyprland xdg
   papirus-icon-theme gnome-themes-extra qt6ct
   zathura zathura-pdf-mupdf cava lazygit bluez bluez-utils)
 PKGS_FEDORA=(hyprland hyprlock hypridle hyprsunset xdg-desktop-portal-hyprland xdg-desktop-portal-gtk
-  waybar kitty dunst libnotify newt Thunar fastfetch starship btop socat
+  waybar kitty dunst libnotify newt Thunar fastfetch starship btop socat python3 ffmpeg-free
   playerctl brightnessctl wireplumber NetworkManager
   wl-clipboard cliphist grim slurp ImageMagick swaybg
   hyprpolkitagent satty wf-recorder hyprpicker
   papirus-icon-theme gnome-themes-extra qt6ct
   zathura zathura-pdf-mupdf cava lazygit bluez)
 PKGS_DEBIAN=(hyprland hyprlock hypridle xdg-desktop-portal-hyprland xdg-desktop-portal-gtk
-  waybar kitty rofi dunst libnotify-bin whiptail thunar fastfetch btop socat
+  waybar kitty rofi dunst libnotify-bin whiptail thunar fastfetch btop socat python3 ffmpeg
   playerctl brightnessctl wireplumber network-manager
   wl-clipboard grim slurp imagemagick swaybg
   wf-recorder papirus-icon-theme gnome-themes-extra qt6ct
@@ -289,7 +289,7 @@ nix_hint() {
 programs.hyprland.enable = true;
 environment.systemPackages = with pkgs; [
   hyprlock hypridle hyprsunset hyprpolkitagent hyprpicker xdg-desktop-portal-hyprland
-  waybar kitty rofi dunst libnotify newt xfce.thunar fastfetch starship btop socat
+  waybar kitty rofi dunst libnotify newt xfce.thunar fastfetch starship btop socat python3 ffmpeg
   playerctl brightnessctl wireplumber networkmanager wl-clipboard cliphist grim slurp
   imagemagick swaybg awww satty wf-recorder papirus-icon-theme gnome-themes-extra
   zathura cava lazygit bibata-cursors bluez
@@ -410,7 +410,7 @@ run_install() {
   if [ "$DO_PKGS" -eq 1 ]; then
     install_core; ok "core step done"
   else
-    info "skipped. Needed: hyprland hyprlock hypridle hyprsunset waybar kitty rofi dunst thunar fastfetch starship btop playerctl brightnessctl wireplumber networkmanager wl-clipboard cliphist grim slurp imagemagick swaybg libnotify, JetBrainsMono + Iosevka Nerd Fonts, Bibata cursor"
+    info "skipped. Needed: hyprland hyprlock hypridle hyprsunset waybar kitty rofi dunst thunar fastfetch starship btop playerctl brightnessctl wireplumber networkmanager wl-clipboard cliphist grim slurp imagemagick swaybg libnotify python3 ffmpeg, JetBrainsMono + Iosevka Nerd Fonts, Bibata cursor (optional: mpvpaper for video wallpapers)"
   fi
 
   step "Backup"

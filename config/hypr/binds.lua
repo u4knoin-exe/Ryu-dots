@@ -26,6 +26,9 @@ hl.bind(mod .. " + SHIFT + Q", hl.dsp.exec_cmd("~/.local/bin/ryu-power")) -- @ p
 hl.bind(mod .. " + B",      hl.dsp.exec_cmd("~/.local/bin/ryu-bar toggle")) -- @ toggle bar
 hl.bind(mod .. " + SHIFT + B", hl.dsp.exec_cmd("~/.local/bin/ryu-bar style toggle")) -- @ toggle bar style (full / minimal / pulse)
 hl.bind(mod .. " + M",      hl.dsp.exec_cmd("~/.local/bin/ryu-cava")) -- @ music visualizer (cava)
+hl.bind(mod .. " + ALT + M", hl.dsp.exec_cmd("~/.local/bin/ryu-now")) -- @ now playing overlay (art, lyrics, cava)
+hl.bind(mod .. " + Tab",     hl.dsp.exec_cmd("~/.local/bin/ryu-board")) -- @ dashboard (clock, weather, timers, notes)
+hl.bind(mod .. " + SHIFT + R", hl.dsp.exec_cmd("~/.local/bin/ryu-shader")) -- @ screen shader (paper, crt, grain, bloom)
 
 -- windows
 hl.bind(mod .. " + Q",         hl.dsp.window.close()) -- @ close window

@@ -26,6 +26,40 @@ hl.window_rule({
   move = "monitor_w/2-560 monitor_h-280",
 })
 
+-- Ryu terminal overlays: float, centred, glass kitty windows.
+hl.window_rule({
+  name = "ryu-now",
+  match = { class = "^ryu-now$" },
+  float = true,
+  center = true,
+  size = "1040 660",
+  rounding = 0,
+})
+
+hl.window_rule({
+  name = "ryu-board",
+  match = { class = "^ryu-board$" },
+  float = true,
+  center = true,
+  size = "1280 820",
+  rounding = 0,
+})
+
+-- Idle screensaver: fullscreen, undecorated, no blur/shadow/glow (it paints its own palette bg).
+hl.window_rule({
+  name = "ryu-saver",
+  match = { class = "^ryu-saver$" },
+  float = true,
+  fullscreen = true,
+  decorate = false,
+  rounding = 0,
+  border_size = 0,
+  no_anim = true,
+  no_blur = true,
+  no_shadow = true,
+  no_glow = true,
+})
+
 -- Liquid glass: blur behind bar / launcher / notifications.
 -- If blur does not show, check key names in /usr/share/hypr/stubs/hl.meta.lua
 hl.layer_rule({

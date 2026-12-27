@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# ryu-palette: derive a full Ryu palette from an image (used by `ryu-theme wall --full`).
+#   ryu-palette <image> [dark|light]    prints a complete palette.env to stdout
+# The hue comes from the wallpaper's most vivid color; surfaces, text and semantic
+# colors are generated around it, so the result stays readable in both schemes.
+set -euo pipefail
+usage() { echo "usage: ryu-palette <image> [dark|light]" >&2; exit 2; }
+[ $# -ge 1 ] || usage
+img="$1"; scheme="${2:-dark}"
+case "$scheme" in dark|light) ;; *) usage ;; esac
+[ -f "$img" ] || { echo "ryu-palette: no such image: $img" >&2; exit 1; }
+IM="$(command -v magick || command -v convert)" || { echo "ryu-palette: imagemagick not found" >&2; exit 1; }
+
+name="$(basename "$img")"
+stem="${name%.*}"
+slug="$(printf '%s' "$stem" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+slug="${slug:-wall}"
+[ "${#slug}" -gt 24 ] && slug="${slug:0:24}"
+slug="${slug%-}"
+theme="custom-${slug}-${scheme}"
+desc="${name} · wallpaper-derived ${scheme} palette"
+
+hist="$("$IM" "$img" -auto-orient -resize 100x100! -background black -alpha remove -alpha off \
+  -depth 8 -colors 24 -format %c histogram:info:- 2>/dev/null \
+  | sed -nE 's/^[[:space:]]*([0-9]+):.*#([0-9A-Fa-f]{6}).*/\1 \2/p')"
+[ -n "$hist" ] || { echo "ryu-palette: could not read colors from $img" >&2; exit 1; }
+
+out="$(printf '%s\n' "$hist" | awk -v scheme="$scheme" -v theme="$theme" -v desc="$desc" '
+  function clamp(x, lo, hi) { return x < lo ? lo : (x > hi ? hi : x) }
+  function hexdig(c) { return index("0123456789abcdef", tolower(c)) - 1 }
+  function setrgb(h) {
+    R = hexdig(substr(h, 1, 1)) * 16 + hexdig(substr(h, 2, 1))
+    G = hexdig(substr(h, 3, 1)) * 16 + hexdig(substr(h, 4, 1))
+    B = hexdig(substr(h, 5, 1)) * 16 + hexdig(substr(h, 6, 1))
+  }
+  function rgb2hsl(   r, g, b, mx, mn, d) {
+    r = R / 255; g = G / 255; b = B / 255
+    mx = r; if (g > mx) mx = g; if (b > mx) mx = b
+    mn = r; if (g < mn) mn = g; if (b < mn) mn = b
+    d = mx - mn
+    L = (mx + mn) / 2
+    if (d == 0) { H = 0; S = 0; return }
+    S = d / (1 - (L > 0.5 ? 2 * L - 1 : 1 - 2 * L))
+    if (mx == r)      H = ((g - b) / d) % 6
+    else if (mx == g) H = (b - r) / d + 2
+    else              H = (r - g) / d + 4
+    H *= 60
+    if (H < 0) H += 360
+  }
+  function hue2rgb(p, q, t) {
+    if (t < 0) t += 1
+    if (t > 1) t -= 1
+    if (t < 1 / 6) return p + (q - p) * 6 * t
+    if (t < 1 / 2) return q
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6
+    return p
+  }
+  function hsl(h, s, l,   r, g, b, q, p) {
+    h = ((h % 360) + 360) % 360 / 360
+    s = clamp(s, 0, 1); l = clamp(l, 0, 1)
+    if (s == 0) { r = g = b = l }
+    else {
+      q = l < 0.5 ? l * (1 + s) : l + s - l * s
+      p = 2 * l - q
+      r = hue2rgb(p, q, h + 1 / 3)
+      g = hue2rgb(p, q, h)
+      b = hue2rgb(p, q, h - 1 / 3)
+    }
+    return sprintf("%02x%02x%02x", int(r * 255 + 0.5), int(g * 255 + 0.5), int(b * 255 + 0.5))
+  }
+  {
+    cnt = $1 + 0; hex = $2
+    setrgb(hex); rgb2hsl()
+    total += cnt
+    if (cnt > maxc) {
+      maxc = cnt; domH = H; domS = S; domL = L
+    }
+    if (S > 0.18 && L > 0.06 && L < 0.94) {
+      score = S * (cnt ^ 0.35) * (1 - (L > 0.55 ? L - 0.55 : 0.55 - L) * 0.7)
+      if (score > vscore) { vscore = score; vH = H; vS = S; vL = L; haveV = 1 }
+    }
+  }
+  END {
+    if (total <= 0) exit 1
+    baseH = domH; baseS = domS
+    if (domS < 0.04 && haveV) { baseH = vH; baseS = vS * 0.6 }
+    baseS = clamp(baseS, 0, 0.30)
+    if (haveV) {
+      aH = vH; aS = clamp(vS, 0.45, 0.82); neutral = 0
+      if (vS < 0.12) { neutral = 1 }
+    } else {
+      aH = baseH; aS = 0.04; neutral = 1
+    }
+    if (scheme == "dark") {
+      bg = hsl(baseH, min(baseS, 0.22), 0.055)
+      surface = hsl(baseH, min(baseS, 0.24), 0.095)
+      overlay = hsl(baseH, min(baseS, 0.26), 0.20)
+      fg = hsl(baseH, min(baseS * 0.35, 0.08), 0.93)
+      muted = hsl(baseH, min(baseS * 0.5, 0.14), 0.58)
+      if (neutral) {
+        accent = hsl(baseH, 0.04, 0.82); accent2 = hsl(baseH, 0.03, 0.93); accent_dim = hsl(baseH, 0.05, 0.36)
+      } else {
+        accent = hsl(aH, aS, 0.68); accent2 = hsl(aH, aS * 0.75, 0.84); accent_dim = hsl(aH, aS * 0.75, 0.38)
+      }
+      red = hsl(0, 0.55, 0.72); green = hsl(130, 0.45, 0.72); yellow = hsl(45, 0.55, 0.72)
+      blue = hsl(215, 0.55, 0.72); cyan = hsl(180, 0.50, 0.70)
+      icon = "Papirus-Dark"
+    } else {
+      bg = hsl(baseH, min(baseS * 0.45, 0.12), 0.955)
+      surface = hsl(baseH, min(baseS * 0.5, 0.14), 0.915)
+      overlay = hsl(baseH, min(baseS * 0.55, 0.18), 0.80)
+      fg = hsl(baseH, min(baseS * 0.4, 0.10), 0.11)
+      muted = hsl(baseH, min(baseS * 0.4, 0.12), 0.42)
+      if (neutral) {
+        accent = hsl(baseH, 0.06, 0.22); accent2 = hsl(baseH, 0.05, 0.10); accent_dim = hsl(baseH, 0.05, 0.45)
+      } else {
+        accent = hsl(aH, clamp(aS, 0.45, 0.78), 0.42); accent2 = hsl(aH, clamp(aS * 0.85, 0.40, 0.72), 0.32)
+        accent_dim = hsl(aH, aS * 0.55, 0.38)
+      }
+      red = hsl(0, 0.55, 0.42); green = hsl(135, 0.50, 0.36); yellow = hsl(42, 0.60, 0.36)
+      blue = hsl(215, 0.55, 0.42); cyan = hsl(182, 0.55, 0.36)
+      icon = "Papirus"
+    }
+    print "theme=" theme
+    print "desc=" desc
+    print "scheme=" scheme
+    print "gtk_theme=Ryu"
+    print "icon_theme=" icon
+    if (scheme == "light") {
+      print "gtk_base_gtk3=resource:///org/gtk/libgtk/theme/Adwaita/gtk-contained.css"
+      print "gtk_base_gtk4=resource:///org/gtk/libgtk/theme/Default/gtk.css"
+    }
+    print "bg=" bg
+    print "surface=" surface
+    print "overlay=" overlay
+    print "fg=" fg
+    print "muted=" muted
+    print "accent=" accent
+    print "accent2=" accent2
+    print "accent_dim=" accent_dim
+    print "red=" red
+    print "green=" green
+    print "yellow=" yellow
+    print "blue=" blue
+    print "cyan=" cyan
+  }
+  function min(a, b) { return a < b ? a : b }
+')" || { echo "ryu-palette: could not derive palette from $img" >&2; exit 1; }
+printf '%s\n' "$out"

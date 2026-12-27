@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# ryu-saver: full-screen idle scenes (clock, album, cava, matrix, countdown, palette-show).
+#   ryu-saver                 toggle the saver (uses your last scene, default auto)
+#   ryu-saver start [scene]   start (auto rotates every scene; or pick one)
+#   ryu-saver scene <scene>   switch to a scene and remember it
+#   ryu-saver stop            close it (any key or click also closes it)
+#   ryu-saver list            show scenes
+#   ryu-saver status          on | off
+#   ryu-saver current         current scene, or off
+#   ryu-saver idle            used by hypridle: start unless a fullscreen app is open
+# Hypridle starts it at 2.5 min idle; the lock listener at 10 min still fires and
+# ryu-lock closes the saver before locking.
+set -u
+REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+PIDF="${XDG_RUNTIME_DIR:-/tmp}/ryu-saver.pid"
+SCENEF="${XDG_RUNTIME_DIR:-/tmp}/ryu-saver.scene"
+CFG="${XDG_CONFIG_HOME:-$HOME/.config}/ryu"
+SAVED="$CFG/saver.scene"
+PAL="$REPO/theme/palette.env"
+CLASS="ryu-saver"
+TUI="$REPO/config/ryu-tui/saver.py"
+SCENES="auto clock album cava matrix countdown palette-show"
+
+valid_scene() {
+  case "${1:-}" in
+    auto|clock|album|cava|matrix|countdown|palette-show) return 0 ;;
+  esac
+  return 1
+}
+
+alive() {
+  local pid="${1:-}"
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  ps -p "$pid" -o args= 2>/dev/null | grep -q -- "--class[= ]$CLASS"
+}
+
+is_open() {
+  local pid=""
+  [ -f "$PIDF" ] && pid="$(cat "$PIDF" 2>/dev/null)"
+  alive "$pid" && return 0
+  command -v hyprctl >/dev/null 2>&1 && hyprctl clients -j 2>/dev/null | grep -q "\"class\": \"$CLASS\""
+}
+
+close_saver() {
+  local pid=""
+  [ -f "$PIDF" ] && pid="$(cat "$PIDF" 2>/dev/null)"
+  if alive "$pid"; then kill "$pid" 2>/dev/null; fi
+  if command -v hyprctl >/dev/null 2>&1 && hyprctl clients -j 2>/dev/null | grep -q "\"class\": \"$CLASS\""; then
+    hyprctl dispatch "hl.dsp.window.close({ window = \"class:$CLASS\" })" >/dev/null 2>&1 || true
+    pkill -f -- "kitty.*--class[= ]$CLASS" 2>/dev/null || true
+  fi
+  rm -f "$PIDF" "$SCENEF"
+}
+
+launch() {
+  local scene="${1:-auto}"
+  valid_scene "$scene" || scene="auto"
+  command -v kitty >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 || {
+    notify-send "ryu-saver" "kitty and python3 are required" 2>/dev/null
+    return 1
+  }
+  [ -f "$TUI" ] || { notify-send "ryu-saver" "missing $TUI" 2>/dev/null; return 1; }
+  local bg pid
+  bg="$(sed -n 's/^bg=//p' "$PAL" 2>/dev/null | head -1)"
+  bg="${bg:-0a0a0a}"
+  kitty --class "$CLASS" --title "ryu-saver" \
+    -o background="#$bg" \
+    -o background_opacity=1.0 \
+    -o dynamic_background_opacity=no \
+    -o window_padding_width=0 \
+    -o font_size=12 \
+    -o remember_window_size=no \
+    -o confirm_os_window_close=0 \
+    -o enable_audio_bell=no \
+    -o scrollback_lines=0 \
+    -e python3 "$TUI" "$scene" >/dev/null 2>&1 &
+  pid=$!
+  printf '%s\n' "$pid" > "$PIDF"
+  printf '%s\n' "$scene" > "$SCENEF"
+}
+
+saved_scene() {
+  local s=""
+  [ -f "$SAVED" ] && s="$(head -1 "$SAVED" 2>/dev/null)"
+  if valid_scene "$s"; then printf '%s' "$s"; else printf 'auto'; fi
+}
+
+save_scene() {
+  mkdir -p "$CFG" 2>/dev/null || return 0
+  printf '%s\n' "$1" > "$SAVED"
+}
+
+current_scene() {
+  if is_open; then
+    if [ -f "$SCENEF" ]; then head -1 "$SCENEF"; else saved_scene; fi
+  else
+    echo off
+  fi
+}
+
+fullscreen_active() {
+  command -v hyprctl >/dev/null 2>&1 || return 1
+  hyprctl activewindow -j 2>/dev/null | grep -Eq '"fullscreen(Client)?": *[1-9]'
+}
+
+# called by hypridle when the idle timer elapses: do not cover videos or games
+if [ "${1:-}" = "idle" ]; then
+  [ "${RYU_SAVER_IDLE_DISABLE:-0}" = 1 ] && exit 0
+  if fullscreen_active; then exit 0; fi
+  command -v pgrep >/dev/null 2>&1 && { pgrep -x hyprlock >/dev/null 2>&1 || pgrep -f 'lock_shell\.qml' >/dev/null 2>&1; } && exit 0
+  is_open && exit 0
+  launch "$(saved_scene)"
+  exit 0
+fi
+
+case "${1:-toggle}" in
+  on|start)
+    scene="${2:-$(saved_scene)}"
+    valid_scene "$scene" || { echo "ryu-saver: unknown scene '$scene' (choose: $SCENES)" >&2; exit 2; }
+    [ -n "${2:-}" ] && save_scene "$scene"
+    if is_open; then
+      [ -f "$SCENEF" ] && [ "$(head -1 "$SCENEF")" = "$scene" ] && exit 0
+      close_saver; sleep 0.1
+    fi
+    launch "$scene" ;;
+  off|stop) close_saver ;;
+  scene)
+    scene="${2:-}"
+    valid_scene "$scene" || { echo "ryu-saver: unknown scene '${scene:-}' (choose: $SCENES)" >&2; exit 2; }
+    save_scene "$scene"
+    close_saver; sleep 0.1
+    launch "$scene" ;;
+  list) printf '%s\n' $SCENES ;;
+  status) if is_open; then echo on; else echo off; fi ;;
+  current) current_scene ;;
+  toggle|"")
+    if is_open; then close_saver; else launch "$(saved_scene)"; fi ;;
+  *) echo "usage: ryu-saver [toggle|start [scene]|scene <scene>|stop|list|status|current]" >&2; exit 2 ;;
+esac

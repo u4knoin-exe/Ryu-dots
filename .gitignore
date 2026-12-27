@@ -1,2 +1,5 @@
 *.bak
 .DS_Store
+theme/palettes/custom-*.env
+__pycache__/
+*.pyc

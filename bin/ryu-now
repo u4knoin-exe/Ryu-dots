@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# ryu-now [toggle|on|off|status]: glass now-playing overlay (album art, lyrics, cava).
+# Super + Alt + M toggles it.
+set -u
+REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+PIDF="${XDG_RUNTIME_DIR:-/tmp}/ryu-now.pid"
+CLASS="ryu-now"
+TUI="$REPO/config/ryu-tui/now.py"
+
+alive() {
+  local pid="${1:-}"
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  ps -p "$pid" -o args= 2>/dev/null | grep -q -- "--class[= ]$CLASS"
+}
+
+is_open() {
+  local pid=""
+  [ -f "$PIDF" ] && pid="$(cat "$PIDF" 2>/dev/null)"
+  alive "$pid" && return 0
+  command -v hyprctl >/dev/null 2>&1 && hyprctl clients -j 2>/dev/null | grep -q "\"class\": \"$CLASS\""
+}
+
+close_now() {
+  local pid=""
+  [ -f "$PIDF" ] && pid="$(cat "$PIDF" 2>/dev/null)"
+  if alive "$pid"; then kill "$pid" 2>/dev/null; fi
+  if command -v hyprctl >/dev/null 2>&1 && hyprctl clients -j 2>/dev/null | grep -q "\"class\": \"$CLASS\""; then
+    hyprctl dispatch "hl.dsp.window.close({ window = \"class:$CLASS\" })" >/dev/null 2>&1 || true
+    pkill -f -- "kitty.*--class[= ]$CLASS" 2>/dev/null || true
+  fi
+  rm -f "$PIDF"
+}
+
+launch() {
+  command -v kitty >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 || {
+    notify-send "now playing" "kitty and python3 are required" 2>/dev/null
+    exit 1
+  }
+  [ -f "$TUI" ] || { notify-send "now playing" "missing $TUI" 2>/dev/null; exit 1; }
+  local pid
+  kitty --class "$CLASS" --title "ryu-now" \
+    -o background_opacity=0.84 \
+    -o dynamic_background_opacity=yes \
+    -o window_padding_width=12 \
+    -o font_size=11 \
+    -o remember_window_size=no \
+    -o confirm_os_window_close=0 \
+    -o enable_audio_bell=no \
+    -o scrollback_lines=0 \
+    -e python3 "$TUI" >/dev/null 2>&1 &
+  pid=$!
+  printf '%s\n' "$pid" > "$PIDF"
+}
+
+case "${1:-toggle}" in
+  on)     is_open || launch ;;
+  off)    close_now ;;
+  status) if is_open; then echo on; else echo off; fi ;;
+  toggle|"")
+    if is_open; then close_now; else launch; fi ;;
+  *) echo "usage: ryu-now [toggle|on|off|status]" >&2; exit 2 ;;
+esac

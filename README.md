@@ -49,16 +49,21 @@ A Hyprland rice written in Lua, themed from one palette file, restorable on any 
 | **Launcher** | Rofi compact glass panel: 440 px square window showing 7 rows, accent underline search, quiet rows with a left accent bar on the selection |
 | **Terminal** | Kitty with Iosevka Nerd Font: glass opacity 0.72, quiet borders, flat separator tabs, beam cursor trail, cwd shortcuts and font zoom |
 | **Fastfetch** | Minimal palette-aware text block with an inline anime waifu portrait (kitty graphics protocol); `ryu-waifu` picks, fetches or generates new logos |
-| **Lock / idle** | Hyprlock (clock and a line) or any of 40+ [qylock](https://github.com/Darkkal44/qylock) lockscreens; one `ryu-lock` for Super+L, idle and the power menu. Hypridle hides the bar at 2 min idle, dims at 5, locks at 10, turns the display off at 15 and suspends at 30 |
+| **Lock / idle** | Hyprlock (clock and a line) or any of 40+ [qylock](https://github.com/Darkkal44/qylock) lockscreens; one `ryu-lock` for Super+L, idle and the power menu. Hypridle hides the bar at 2 min idle, starts the `ryu-saver` idle scenes at 2.5, dims at 5, locks at 10, turns the display off at 15 and suspends at 30 |
 | **Notifications** | Dunst |
 | **Prompt** | Starship two-line palette prompt: muted rail, bright path, surface pills for git + language versions; cached init for fish and bash (`ff` runs the minimal fastfetch with the current waifu logo) |
 | **Night light** | hyprsunset, warm from 19:00 to 06:30 |
-| **Wallpapers** | `ryu-wall`: film-strip picker with live thumbnails, random transitions, next / prev, auto-change timer, restores on login. Bundled: `ink`, `glass`, `ember`, `tide` |
-| **Themes** | `ryu-theme`: mono, amoled, light, ember, ocean, sakura, plus wallpaper tint `wall` (add your own in `theme/palettes/`), switch live |
+| **Wallpapers** | `ryu-wall`: film-strip picker whose thumbnails include a 6-swatch palette strip, sorted by compatibility with the active palette (`Alt + S` toggles name sort), random transitions, next / prev, auto-change timer, animated gifs via awww and videos via optional `mpvpaper`, restores on login. Bundled: `ink`, `glass`, `ember`, `tide` |
+| **Themes** | `ryu-theme`: mono, amoled, light, ember, ocean, sakura, plus wallpaper tint `wall`, wallpaper full palette `wall --full` (dark / light, live swatch preview, saved as `custom-*.env`) and your own palettes in `theme/palettes/`, switch live |
 | **Apps** | GTK3/4, Qt6, btop, fastfetch, zathura, cava, lazygit and Spotify (Spicetify theme `Ryu`) follow the palette too |
 | **OSD** | square volume / brightness / mic popup (via Dunst) |
 | **Capture** | annotated screenshots (satty), screen recording, color picker |
-| **Control center** | `ryu-center`: wifi, bluetooth, night light, DND, volume, animations, layout, bar mode, bar style, visualizer, theme (`Super + X`, or right-click the clock) |
+| **Now playing overlay** | `ryu-now`: a glass kitty overlay with half-block album art, large progress bar, controls, live cava bars and cached LRCLIB lyrics when available (`Super + Alt + M`) |
+| **Dashboard** | `ryu-board`: keyboard-first overlay with clock/calendar, weather, now playing, CPU/GPU/temp system probes, Pomodoro, stopwatch, countdown and quick notes; switch between glass and brutal card themes (`Super + Tab`) |
+| **Idle screensaver** | `ryu-saver`: full-screen idle scenes — clock, album art, cava, matrix, countdown and palette show; auto rotates, any key or click wakes it, the lock still fires on schedule |
+| **Screen shaders** | `ryu-shader`: static Hyprland `screen_shader` modes — paper/e-ink, CRT, film grain, bloom — picked from rofi or the control center and remembered across reloads (`Super + Shift + R`) |
+| **Boot splash** | `ryu-splash`: palette-matched Plymouth theme (script module, live password dialog, progress bar) plus a generated GRUB theme; preview or install with sudo |
+| **Control center** | `ryu-center`: wifi, bluetooth, night light, DND, volume, animations, layout, bar mode, bar style, visualizer, now playing, board, screensaver, screen shader, boot splash preview, theme (`Super + X`, or right-click the clock) |
 | **Cheat sheet** | `ryu-keys`: searchable list of every keybind, built from the comments in `binds.lua` (`Super + /`) |
 | **Layouts** | dwindle or Niri-style scrolling (`Super + Shift + L`) |
 | **Login screen** | `ryu-sddm`: matching SDDM theme, or any qylock login theme via `ryu-qylock sddm` (preview first, one command to undo) |
@@ -88,7 +93,7 @@ The installer opens a small whiptail GUI: install/repair, preview a dry run, or 
 | `--uninstall` | remove linked configs and offer to restore a backup |
 | `--help` | show usage |
 
-Optional extras stay out of the installer and live in their own commands: `ryu-qylock` (lockscreens), `ryu-sddm` (login screen) and `ryu-spicetify` (Spotify).
+Optional extras stay out of the installer and live in their own commands: `ryu-qylock` (lockscreens), `ryu-sddm` (login screen), `ryu-splash` (boot splash, installs with sudo) and `ryu-spicetify` (Spotify). Video wallpapers also use the optional `mpvpaper` package; everything else works without it.
 
 | Distro | Packages | Notes |
 |---|---|---|
@@ -123,6 +128,9 @@ Optional extras stay out of the installer and live in their own commands: `ryu-q
 | `Super + B` | Toggle bar (hide / always show) |
 | `Super + Shift + B` | Cycle bar style (full-width / minimal island / pulse) |
 | `Super + M` | Music visualizer (cava strip) |
+| `Super + Alt + M` | Now playing overlay (`ryu-now`) |
+| `Super + Tab` | Dashboard: timers, notes, weather, system (`ryu-board`) |
+| `Super + Shift + R` | Screen shader picker (`ryu-shader`) |
 | `Super + /` | Keybind cheat sheet |
 | `Super + X` | Control center |
 | `Super + Shift + L` | Layout: dwindle / scrolling |
@@ -157,19 +165,31 @@ Optional extras stay out of the installer and live in their own commands: `ryu-q
 Ryu-dots ships four generated wallpapers in `wallpapers/` — `ryu-ink.jpg` (monochrome ink wash), `ryu-glass.jpg` (soft grey glass), `ryu-ember.jpg` (warm vermilion glow) and `ryu-tide.jpg` (deep teal). The installer copies them into `~/Pictures/Wallpapers`; drop in your own alongside them.
 
 ```sh
-ryu-wall                 # film strip, current one preselected; Enter applies, Alt+R picks random
+ryu-wall                 # film strip, current one preselected; Enter applies, Alt+R random, Alt+S sort
 ryu-wall --grid          # grid layout instead
+ryu-wall --sort compat   # sort by compatibility with the active palette (default)
+ryu-wall --sort name     # sort by file name
+ryu-wall --cache         # rebuild all thumbnails + palette swatches now
 ryu-wall --next          # or --prev, --random
 ryu-wall --auto 20       # change every 20 minutes (remembered); ryu-wall --auto off to stop
 ```
 
+Each picker thumbnail is a 480×300 composite: the wallpaper plus a strip of its six derived palette swatches (accent, accent 2, background, surface, foreground, muted) so you can judge the theme before applying it. Swatch/preview metadata is cached in `~/.cache/ryu-wall/{thumbs-v2,meta-v2}` and built in parallel only when an image changes. By default the strip puts wallpapers whose derived palette is closest to the active `theme/palette.env` first; `Alt + S` inside the picker (or `--sort`) toggles between compatibility and name order, and the choice is remembered.
+
+Animated wallpapers: `.gif` files play through `awww` like static images. `.mp4`, `.webm` and `.mkv` files appear in the picker only when `mpvpaper` is installed (AUR on Arch); they loop muted full-screen through `mpvpaper`, and their picker thumbnails come from `ffmpeg`. Switching back to an image stops `mpvpaper` and restores the awww/swaybg wallpaper.
+
 ## Themes
 
 ```sh
-ryu-theme              # menu (or Super + Shift + T)
-ryu-theme ocean        # direct: mono, amoled, light, ember, ocean, sakura
-ryu-theme wall         # tint the accents from the current wallpaper
+ryu-theme                   # menu (or Super + Shift + T): palettes + wall tint + wall full
+ryu-theme ocean             # direct: mono, amoled, light, ember, ocean, sakura, custom-*
+ryu-theme wall              # tint the accents from the current wallpaper (keeps the mono base)
+ryu-theme wall --full       # full palette from the wallpaper, dark or light (preview + save)
+ryu-theme wall --full dark  # skip the scheme picker
+ryu-theme wall --full light
 ```
+
+`ryu-theme wall --full` runs `ryu-palette` on the active wallpaper, shows a rofi preview with live color swatches for both the dark and light derivation, and saves the chosen palette as `theme/palettes/custom-<wallpaper>-dark.env` / `custom-<wallpaper>-light.env` (ignored by git, local to your machine). The saved palette gets a complete set of colors, scheme, GTK/icon themes and appears in the theme picker like any bundled palette. `ryu-theme wall` (non-full) keeps its lighter touch: it only tints the accent colors and remembers your wallpaper per theme.
 
 Each palette has its own character: `mono` is silver glass, `amoled` is true black, `light` is paper daylight, `ember` is ink warmed by vermilion, `ocean` is deep teal and `sakura` is plum with blossom pink. `ryu-theme wall` keeps the mono base and tints the accent from your current wallpaper (it re-tints automatically when you pick a new one).
 
@@ -217,7 +237,76 @@ Grouped windows share one tile with a square glass tab bar: the active tab is a 
 
 Now playing is a custom Waybar module (`custom/media`) driven by `ryu-media`: it shows a play/pause icon, bold track title, muted artist, a thin progress bar and elapsed/total time. Paused players stay visible but dimmed, and the whole module disappears when nothing is playing. The tooltip has full track details, album, player name and controls; click toggles play/pause, right-click skips next, middle-click goes back and scrolling seeks ±5 seconds. It follows whichever player is active (`playerctld`), picks up palette changes without a bar restart, and has a compact variant for the minimal and pulse bars.
 
+`ryu-now` (or `Super + Alt + M`) opens the glass now-playing overlay: album art rendered with half-block characters (falling back to a palette tile or the wallpaper), a large progress bar with elapsed/total time, play state and source, background LRCLIB lyrics when a match is cached, and live cava spectrum bars. Keys inside: `space` play/pause, `n` / `p` next / previous, `←` / `→` seek ±5s, `c` toggle the spectrum, `q` or `Esc` close. It never pauses or restarts your player just by opening. `ryu-now on|off|toggle|status` works from scripts too.
+
 `ryu-cava` (or `Super + M`) toggles the upgraded visualizer: a wide 1120×220 translucent glass strip floating above the bottom of the screen with dense stereo bars, palette-matched vertical + horizontal gradients, monstercat smoothing and waves, and auto-sensitivity. It closes itself after about 20 seconds of silence (`RYU_CAVA_IDLE_SECS` overrides this). Tuning lives in `config/cava/config.tpl`.
+
+## Dashboard (ryu-board)
+
+`ryu-board` (or `Super + Tab`) opens a keyboard-first glass overlay with three pages, switched with `Tab` / `Shift + Tab`:
+
+- **dashboard** — clock and month calendar, weather (wttr.in, cached 15 min; set your city with `export RYU_WEATHER_CITY="City"` or write it to `~/.config/ryu/weather.city`, `w` refreshes), now playing card with album art and controls, a system card (CPU load, memory, swap, temperature, GPU if a sensor exists, battery, load average, uptime) and a notes preview.
+- **focus** — Pomodoro, stopwatch and countdown on one screen. `1` / `2` / `3` choose the timer, `space` starts or pauses, `r` resets, `+` / `-` adjust by one minute. Timer state lives in `~/.cache/ryu/board/timers.json` and keeps running across restarts; finishing sends a notification and terminal bell.
+- **notes** — a small quick-notes editor (saved to `~/.local/share/ryu/board-notes.txt`). Type, move with arrows / Home / End / PageUp / PageDown, `Ctrl + S` saves, and edits auto-save after 2 seconds or when you leave the page. `Esc` returns to the dashboard.
+
+`t` toggles the card theme between **glass** (rounded thin borders, soft accents) and **brutal** (square heavy borders, high contrast); the choice is stored in `~/.config/ryu/board.theme`. On the dashboard, `space` / `n` / `p` / `←` / `→` control the player. `q`, `Ctrl + Q`, `Ctrl + C` or `Esc` quit. Configuration and weather/timer/art caches are under `~/.config/ryu` and `~/.cache/ryu/board`; nothing leaves your machine except the weather and lyrics lookups.
+
+## Idle screensaver (ryu-saver)
+
+`ryu-saver` starts after 2.5 minutes of idle from `config/hypr/hypridle.conf` (it skips fullscreen windows and does nothing if a lock screen is already up), and stops on any activity or when `ryu-lock` runs. The 10-minute lock listener is unchanged, so locking still fires as usual. Full-screen scenes:
+
+```sh
+ryu-saver                    # toggle the saver (last scene, default auto)
+ryu-saver start clock        # start a specific scene and remember it
+ryu-saver scene matrix       # switch/restart with a scene
+ryu-saver list               # auto clock album cava matrix countdown palette-show
+ryu-saver stop | status | current
+```
+
+- **clock** — giant block digits, date, minute and day progress.
+- **album** — half-block album art, title / artist / album and progress for the active player.
+- **cava** — full-screen palette gradient spectrum bars with floating reflections and level meter.
+- **matrix** — palette-tinted glyph rain with a framed block clock in the middle.
+- **countdown** — days/hours/minutes/seconds with progress and a desktop notification at zero. Target defaults to next midnight; override with `RYU_SAVER_COUNTDOWN` or `~/.config/ryu/saver.countdown`: minutes as a number (`45`), a clock time (`07:30`), or a date-time (`2027-01-01 00:00`).
+- **palette-show** — current wallpaper, palette name/scheme, animated colour swatches with hex values and a ribbon.
+- **auto** — rotates every scene every 45 seconds (`RYU_SAVER_ROTATE` overrides).
+
+Every scene paints its own palette background and shows "press any key or click to wake"; any key press or mouse click closes it.
+
+## Screen shaders (ryu-shader)
+
+`ryu-shader` (or `Super + Shift + R`, or Control center → Screen shader) picks a static full-screen GLSL shader for Hyprland's `decoration.screen_shader`:
+
+| Mode | Look |
+|---|---|
+| `paper` | e-ink style 4-level ordered-dither monochrome on warm paper |
+| `crt` | gentle CRT barrel curve, scanlines, chromatic fringe, phosphor glow, vignette and coarse static |
+| `grain` | static film grain with contrast lift, highlight roll-off and vignette |
+| `bloom` | soft highlight glow from a wide + tight blur with highlight shoulder |
+| `off` | no shader |
+
+```sh
+ryu-shader              # rofi menu (also in ryu-center)
+ryu-shader crt          # apply directly; also paper, grain, bloom, off
+ryu-shader next         # cycle modes
+ryu-shader status       # active mode
+```
+
+The choice is saved in `~/.config/ryu/shader.mode`; `config/hypr/shader.lua` reads it at reload so it persists across restarts. Applying validates the shader with `glslangValidator` when available, writes the mode, reloads Hyprland, checks `hyprctl configerrors`, and rolls back on failure. The shaders are deliberately **static** (no `time` uniform), so Hyprland's damage tracking stays enabled and the GPU does not have to redraw the whole screen every frame. To add a mode, drop `my.glsl` in `config/hypr/shaders/`, add it to the `files` table in `config/hypr/shader.lua` and the mode list in `bin/ryu-shader`.
+
+## Boot splash (ryu-splash)
+
+`ryu-splash` renders a palette-matched boot experience from the active `theme/palette.env`:
+
+```sh
+ryu-splash build         # render Plymouth assets + GRUB theme into ~/.cache/ryu/splash
+ryu-splash preview       # build a 1920x1080 preview PNG and open it
+ryu-splash status        # built / installed / active Plymouth theme / GRUB state
+ryu-splash install       # install Plymouth theme + set default (sudo); GRUB if present
+ryu-splash remove        # restore the previous Plymouth theme and GRUB config (sudo)
+```
+
+The Plymouth theme (`ryu-splash`) is a self-contained `script` module with generated images: palette gradient background, `ryu` wordmark with a gentle pulse, subtitle, accent gradient progress bar, and matching password dialog assets. `install` copies it to `/usr/share/plymouth/themes/ryu-splash`, saves the previous theme name, and runs `plymouth-set-default-theme -R ryu-splash` so the initramfs is rebuilt. For GRUB it also writes `/boot/grub/themes/ryu-splash`, sets `GRUB_THEME` in `/etc/default/grub` (backup: `/etc/default/grub.ryu-bak`) and regenerates `grub.cfg` when GRUB tools are present. On bootloaders that do not use GRUB or Plymouth (for example Limine), `build` still creates both themes in `~/.cache/ryu/splash/` for manual use; `install` reports what it found. Test without root with `RYU_NO_SUDO=1 RYU_ROOT=/tmp/ryu-root ryu-splash install`.
 
 ## Bar modes & styles
 
@@ -291,12 +380,12 @@ Ryu-dots
 ├── install.sh          installer (multi-distro)
 ├── theme/
 │   ├── palette.env     active colors + fonts
-│   ├── palettes/       mono, amoled, light, ember, ocean, sakura
+│   ├── palettes/       mono, amoled, light, ember, ocean, sakura (+ local custom-*.env)
 │   ├── apply.sh        link static files, render *.tpl
 │   └── check.sh        lint templates and palettes
-├── config/             -> ~/.config   (hypr, waybar, kitty, rofi, dunst, fish, gtk, qt6ct, btop, fastfetch, zathura, cava, lazygit, spicetify, starship)
+├── config/             -> ~/.config   (hypr + shaders, ryu-tui Python overlays, waybar, kitty, rofi, dunst, fish, gtk, qt6ct, btop, fastfetch, zathura, cava, lazygit, spicetify, starship)
 ├── home/               -> ~ (bashrc, themes/Ryu for GTK3/GTK4, waifus/alya.png + CREDITS.md)
-├── bin/                -> ~/.local/bin (ryu-session, ryu-wall, ryu-bar, ryu-theme, ryu-cava, ryu-media, ryu-pulse, ryu-perf, ryu-doctor, ryu-bench, ryu-update, ryu-center, ryu-keys, ryu-layout, ryu-sddm, ryu-power, ryu-lock, ryu-qylock, ryu-anim, ryu-waifu, ryu-osd, ryu-rec, wifi-menu, nightlight, ryu-spicetify, ryu-shot)
+├── bin/                -> ~/.local/bin (ryu-session, ryu-wall, ryu-bar, ryu-theme, ryu-palette, ryu-cava, ryu-media, ryu-pulse, ryu-perf, ryu-doctor, ryu-bench, ryu-update, ryu-center, ryu-keys, ryu-layout, ryu-sddm, ryu-power, ryu-lock, ryu-qylock, ryu-anim, ryu-waifu, ryu-osd, ryu-rec, ryu-now, ryu-board, ryu-saver, ryu-shader, ryu-splash, wifi-menu, nightlight, ryu-spicetify, ryu-shot)
 ├── wallpapers/         bundled ryu-{ink,glass,ember,tide} + your wallpapers
 └── assets/             avatar + README previews
 ```
@@ -321,7 +410,7 @@ Hyprland itself is already light; the wins here are in everything around it.
 | Login | `ryu-session` starts wallpaper, bar and notifications first and defers polkit, idle, night light and clipboard by 2 s |
 | Terminal | `Super + Return` uses one shared kitty process: new windows open instantly and share memory; lower input latency settings |
 | Shell | starship's init is cached; nothing heavy runs when a terminal opens (type `ff` for fastfetch) |
-| Wallpaper picker | thumbnails cached and rebuilt in parallel only when an image changes; no process spawned per image |
+| Wallpaper picker | composite thumbnails + palette swatches cached (v2) and rebuilt in parallel only when an image changes; no process spawned per image |
 | Bar | Waybar wakes less often (network 10 s, battery 60 s) |
 | Installer | two bulk package queries instead of one per package |
 | Re-render | `apply.sh` spawns no process per file, writes atomically, and only calls `gsettings` when the theme changed (about 3x faster on re-runs) |
@@ -353,7 +442,8 @@ ryu-update            # git pull, re-render, health check
 - **Workspace numbers in Waybar:** 1–9 are small custom buttons (`ryu-ws`, fed by `ryu-ws-events`) because Waybar's own workspace module cannot click-switch under Hyprland's Lua config in 0.15.0. Empty ones stay dim, occupied ones brighter, and the active one gets the accent underline (or a filled accent chip in Pulse). They need `socat`; `ryu-doctor` checks it.
 - **Admin prompts do nothing:** check `systemctl --user status hyprpolkitagent`.
 - **GTK app still light:** restart the app; libadwaita reads settings at launch.
-- **Lint locally:** `shellcheck -x -S warning install.sh theme/*.sh bin/*` and `./theme/check.sh` (CI runs both).
+- **Lint locally:** `shellcheck -x -S warning install.sh theme/*.sh bin/*`, `python3 -m py_compile config/ryu-tui/*.py` and `./theme/check.sh` (CI runs all of these; remove `config/ryu-tui/__pycache__` afterwards).
+- **Hyprland emergency mode after editing Lua configs live:** Hyprland watches open config files and reloads immediately when one changes. If you add a new `require("module")`, create/deploy the module before adding the require (or run `./theme/apply.sh` and then `hyprctl reload`). `hyprctl configerrors` shows what failed; fix it and run `hyprctl reload` to clear emergency mode.
 
 ---
 

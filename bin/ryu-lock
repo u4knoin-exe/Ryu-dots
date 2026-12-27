@@ -9,6 +9,9 @@ QL="${XDG_DATA_HOME:-$HOME/.local/share}/quickshell-lockscreen/lock.sh"
 pgrep -x hyprlock >/dev/null 2>&1 && exit 0           # already locked
 pgrep -f 'lock_shell\.qml' >/dev/null 2>&1 && exit 0
 
+# the idle saver sits behind the lockscreen; close it first so the lock is clean
+command -v ryu-saver >/dev/null 2>&1 && ryu-saver stop >/dev/null 2>&1 || true
+
 if [ "$backend" = qylock ] && command -v quickshell >/dev/null 2>&1 && [ -x "$QL" ]; then
   start=$SECONDS
   "$QL" "$@"; rc=$?                                    # optional theme name: ryu-lock clockwork/tape

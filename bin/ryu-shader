@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# ryu-shader [off|paper|crt|grain|bloom|e-ink|next|menu|status]
+# Static screen shaders for Hyprland's decoration.screen_shader. No time uniform is used,
+# so damage tracking stays enabled (no constant full-screen redraw).
+#   ryu-shader              pick from a menu (Super + Shift + R)
+#   ryu-shader paper        e-ink · dithered monochrome
+#   ryu-shader crt          scanlines, curvature, chromatic fringe
+#   ryu-shader grain        static film grain + contrast
+#   ryu-shader bloom        soft highlight glow
+#   ryu-shader off          disable
+#   ryu-shader next         cycle through modes
+#   ryu-shader status       print the active mode
+set -u
+REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+PAL="$REPO/theme/palette.env"
+CFG="${XDG_CONFIG_HOME:-$HOME/.config}/ryu"
+STATE="$CFG/shader.mode"
+HYPR_CFG="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
+SHADERS="$HYPR_CFG/shaders"
+MODES=(off paper crt grain bloom)
+
+accent="$(sed -n 's/^accent=//p' "$PAL" 2>/dev/null | head -1)"; accent="${accent:-e8e8e8}"
+fg="$(sed -n 's/^fg=//p' "$PAL" 2>/dev/null | head -1)"; fg="${fg:-f2f2f2}"
+muted="$(sed -n 's/^muted=//p' "$PAL" 2>/dev/null | head -1)"; muted="${muted:-8a8a8a}"
+
+norm() {
+  case "${1:-}" in
+    ""|off|none|0) echo off ;;
+    paper|e-ink|eink|ink) echo paper ;;
+    crt|retro) echo crt ;;
+    grain|film|noise) echo grain ;;
+    bloom|glow) echo bloom ;;
+    *) return 1 ;;
+  esac
+}
+
+current() {
+  local m=""
+  [ -f "$STATE" ] && m="$(head -1 "$STATE" 2>/dev/null)"
+  norm "$m" 2>/dev/null || echo off
+}
+
+desc() {
+  case "$1" in
+    off)   echo "no screen shader" ;;
+    paper) echo "e-ink · dithered monochrome" ;;
+    crt)   echo "scanlines · curvature · chromatic fringe" ;;
+    grain) echo "static film grain · contrast · vignette" ;;
+    bloom) echo "soft highlight glow" ;;
+  esac
+}
+
+has_hypr() { command -v hyprctl >/dev/null 2>&1 && [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && hyprctl version >/dev/null 2>&1; }
+
+apply_live() {
+  has_hypr || return 0
+  hyprctl reload >/dev/null 2>&1 || true
+  local err
+  err="$(hyprctl configerrors 2>/dev/null)"
+  if [ -n "$err" ]; then
+    printf 'ryu-shader: Hyprland reported config errors:\n%s\n' "$err" >&2
+    return 1
+  fi
+}
+
+set_mode() {
+  local mode="$1" prev file
+  if [ "$mode" != off ]; then
+    file="$SHADERS/$mode.glsl"
+    if [ ! -f "$file" ]; then
+      echo "ryu-shader: missing $file (run ./theme/apply.sh)" >&2
+      return 1
+    fi
+    if command -v glslangValidator >/dev/null 2>&1; then
+      if ! glslangValidator -S frag "$file" >/dev/null 2>&1; then
+        echo "ryu-shader: $file failed GLSL validation" >&2
+        return 1
+      fi
+    fi
+  fi
+  prev="$(current)"
+  mkdir -p "$CFG"
+  printf '%s\n' "$mode" > "$STATE"
+  if ! apply_live; then
+    printf '%s\n' "$prev" > "$STATE"
+    apply_live >/dev/null 2>&1 || true
+    return 1
+  fi
+  if command -v notify-send >/dev/null 2>&1; then
+    notify-send "screen shader" "$mode · $(desc "$mode")" >/dev/null 2>&1 || true
+  fi
+  echo "$mode"
+}
+
+menu() {
+  local cur sel m
+  cur="$(current)"
+  local -a items=()
+  for m in "${MODES[@]}"; do
+    if [ "$m" = "$cur" ]; then
+      items+=("<span foreground=\"#${accent}\">●</span> <b><span foreground=\"#${fg}\">$(printf '%-6s' "$m")</span></b>   <span foreground=\"#${accent}\">$(desc "$m")</span>")
+    else
+      items+=("<span foreground=\"#${muted}\">○</span> <span foreground=\"#${fg}\">$(printf '%-6s' "$m")</span>   <span foreground=\"#${muted}\">$(desc "$m")</span>")
+    fi
+  done
+  sel="$(printf '%s\n' "${items[@]}" | rofi -dmenu -i -no-custom -markup-rows -format s -theme "$HOME/.config/rofi/ryu.rasi" -p shader \
+    -theme-str "window {width: 420px;} listview {lines: 5;} element selected.normal { background-color: #${accent}2e; text-color: @fg; border: 1px; border-color: #${accent}; }" 2>/dev/null | sed -e 's/<[^>]*>//g')"
+  [ -n "$sel" ] || return 0
+  # first word after the ○/● marker is the mode name
+  m="$(printf '%s\n' "$sel" | sed -E 's/^[^a-z]*//; s/[[:space:]].*//')"
+  norm "$m" >/dev/null 2>&1 || return 0
+  set_mode "$(norm "$m")" >/dev/null
+}
+
+case "${1:-menu}" in
+  status) current ;;
+  -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' ;;
+  next)
+    cur="$(current)"; next_mode="crt"
+    for m in "${MODES[@]}"; do
+      if [ "$m" = "$cur" ]; then
+        case "$m" in off) next_mode=paper ;; paper) next_mode=crt ;; crt) next_mode=grain ;; grain) next_mode=bloom ;; bloom) next_mode=off ;; esac
+        break
+      fi
+    done
+    set_mode "$next_mode" ;;
+  menu|"") menu ;;
+  *)
+    mode="$(norm "$1")" || { echo "usage: ryu-shader [off|paper|crt|grain|bloom|next|menu|status]" >&2; exit 2; }
+    set_mode "$mode" ;;
+esac
