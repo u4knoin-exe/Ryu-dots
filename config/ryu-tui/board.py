@@ -3,11 +3,14 @@
 
 Pages (Tab / Shift+Tab):
   dashboard  clock + month calendar, weather, now playing, CPU/GPU/temp, memory, battery
-  focus      pomodoro, stopwatch and countdown shown with block digits
+  focus      pomodoro (cycles, long breaks, auto-start, skip), stopwatch and countdown
   notes      a quick persistent notepad
+  keys       full keybind sheet: board, Hyprland (parsed from binds.lua), overlays
 
-Keys: t toggles the glass / brutal card theme (saved), w refreshes weather,
-space controls playback on the dashboard and the active timer on focus.
+Keys: ? opens the keybind sheet (Ctrl+K in notes), t toggles the glass / brutal
+card theme (saved), w refreshes weather, space controls playback on the
+dashboard and the active timer on focus (s skips a pomodoro phase, a toggles
+auto-start, +/- adjusts the phase length by one minute).
 """
 from __future__ import annotations
 
@@ -43,7 +46,7 @@ for _d in (CONFIG_DIR, STATE_DIR, ART_CACHE, NOTES_FILE.parent):
 DEFAULT_NOTES = ""
 MODES = ("pomodoro", "stopwatch", "countdown")
 MODE_LABELS = {"pomodoro": "POMODORO", "stopwatch": "STOPWATCH", "countdown": "COUNTDOWN"}
-PAGES = ("dashboard", "focus", "notes")
+PAGES = ("dashboard", "focus", "notes", "keys")
 
 LOCK = threading.RLock()
 STOP = threading.Event()
@@ -98,14 +101,34 @@ def save_notes(lines: list[str]) -> bool:
         return False
 
 
+POMODORO_MIN = 60.0
+POMODORO_MAX = 180 * 60.0
+
+
+def today_str() -> str:
+    return datetime.now().strftime("%Y-%m-%d")
+
+
 def default_timers() -> dict:
     return {
         "mode": "pomodoro",
-        "pomodoro": {"phase": "work", "remaining": 25 * 60.0, "running": False, "deadline": None,
-                     "durations": {"work": 25 * 60, "break": 5 * 60}},
+        "pomodoro": {
+            "phase": "work", "remaining": 25 * 60.0, "running": False, "deadline": None,
+            "durations": {"work": 25 * 60, "break": 5 * 60, "long": 15 * 60},
+            "cycle": 0, "long_every": 4, "auto": False,
+            "sessions": 0, "focus_secs": 0, "day": today_str(),
+        },
         "stopwatch": {"elapsed": 0.0, "running": False, "since": None},
         "countdown": {"remaining": 10 * 60.0, "running": False, "deadline": None, "duration": 10 * 60},
     }
+
+
+def pomodoro_roll_day(pom: dict) -> None:
+    today = today_str()
+    if pom.get("day") != today:
+        pom["day"] = today
+        pom["sessions"] = 0
+        pom["focus_secs"] = 0
 
 
 def load_timers() -> dict:
@@ -123,15 +146,30 @@ def load_timers() -> dict:
                 continue
             dst = t[key]
             if key == "pomodoro":
-                if src.get("phase") in ("work", "break"):
+                if src.get("phase") in ("work", "break", "long"):
                     dst["phase"] = src["phase"]
                 durs = src.get("durations")
                 if isinstance(durs, dict):
-                    for p in ("work", "break"):
+                    for p in ("work", "break", "long"):
                         try:
-                            dst["durations"][p] = max(60, int(durs.get(p, dst["durations"][p])))
+                            dst["durations"][p] = int(max(POMODORO_MIN, min(POMODORO_MAX, int(durs.get(p, dst["durations"][p])))))
                         except (TypeError, ValueError):
                             pass
+                try:
+                    dst["long_every"] = max(2, min(12, int(src.get("long_every", dst["long_every"]))))
+                except (TypeError, ValueError):
+                    pass
+                try:
+                    dst["cycle"] = max(0, min(dst["long_every"], int(src.get("cycle", 0))))
+                except (TypeError, ValueError):
+                    pass
+                dst["auto"] = bool(src.get("auto", False))
+                try:
+                    dst["sessions"] = max(0, int(src.get("sessions", 0)))
+                    dst["focus_secs"] = max(0, int(src.get("focus_secs", 0)))
+                except (TypeError, ValueError):
+                    pass
+                dst["day"] = str(src.get("day", "") or "")
             try:
                 if src.get("running") and src.get("deadline") is not None:
                     dst["remaining"] = max(0.0, float(src["deadline"]) - now)
@@ -159,6 +197,7 @@ def load_timers() -> dict:
                 pass
     except (ValueError, OSError):
         pass
+    pomodoro_roll_day(t["pomodoro"])
     return t
 
 
@@ -188,13 +227,34 @@ def timer_remaining(t: dict, key: str, now: float) -> float:
 def tick_timers(t: dict, now: float) -> list[str]:
     done: list[str] = []
     pom = t["pomodoro"]
+    pomodoro_roll_day(pom)
     if pom.get("running") and pom.get("deadline") and now >= float(pom["deadline"]):
         old_phase = pom.get("phase", "work")
-        pom["phase"] = "break" if old_phase == "work" else "work"
-        pom["remaining"] = float(pom["durations"][pom["phase"]])
-        pom["running"] = False
-        pom["deadline"] = None
-        done.append(f"pomodoro: {'break time' if pom['phase'] == 'break' else 'back to work'}")
+        long_every = max(2, int(pom.get("long_every", 4)))
+        if old_phase == "work":
+            pom["sessions"] = int(pom.get("sessions", 0)) + 1
+            pom["focus_secs"] = int(pom.get("focus_secs", 0)) + int(pom["durations"]["work"])
+            pom["cycle"] = min(long_every, int(pom.get("cycle", 0)) + 1)
+            next_phase = "long" if pom["cycle"] >= long_every else "break"
+        elif old_phase == "long":
+            pom["cycle"] = 0
+            next_phase = "work"
+        else:
+            next_phase = "work"
+        pom["phase"] = next_phase
+        pom["remaining"] = float(pom["durations"][next_phase])
+        if pom.get("auto"):
+            pom["running"] = True
+            pom["deadline"] = now + float(pom["remaining"])
+        else:
+            pom["running"] = False
+            pom["deadline"] = None
+        if next_phase == "break":
+            done.append(f"pomodoro: break time · {int(pom['durations']['break'] // 60)} min")
+        elif next_phase == "long":
+            done.append(f"pomodoro: long break · {int(pom['durations']['long'] // 60)} min")
+        else:
+            done.append("pomodoro: back to work")
     cd = t["countdown"]
     if cd.get("running") and cd.get("deadline") and now >= float(cd["deadline"]):
         cd["remaining"] = 0.0
@@ -244,16 +304,41 @@ def reset_timer(t: dict) -> None:
         st["deadline"] = None
 
 
+def skip_pomodoro(t: dict, now: float) -> None:
+    pom = t["pomodoro"]
+    phase = pom.get("phase", "work")
+    long_every = max(2, int(pom.get("long_every", 4)))
+    if phase == "work":
+        nxt = "long" if int(pom.get("cycle", 0)) >= long_every else "break"
+    else:
+        if phase == "long":
+            pom["cycle"] = 0
+        nxt = "work"
+    pom["phase"] = nxt
+    pom["remaining"] = float(pom["durations"][nxt])
+    if pom.get("running"):
+        pom["deadline"] = now + float(pom["remaining"])
+    else:
+        pom["deadline"] = None
+
+
 def adjust_timer(t: dict, delta: float, now: float) -> None:
     key = t["mode"]
     if key == "stopwatch":
         return
     st = t[key]
     rem = timer_remaining(t, key, now)
-    rem = max(60.0 if key == "pomodoro" else 0.0, min(23 * 3600.0 + 59 * 60.0, rem + delta))
-    st["remaining"] = rem
-    if key == "countdown":
+    if key == "pomodoro":
+        phase = st.get("phase", "work")
+        cur_dur = float(st["durations"].get(phase, rem))
+        new_dur = max(POMODORO_MIN, min(POMODORO_MAX, cur_dur + delta))
+        new_rem = max(POMODORO_MIN, min(new_dur, rem + delta))
+        st["durations"][phase] = int(new_dur)
+        rem = new_rem
+    else:
+        rem = max(60.0, min(23 * 3600.0 + 59 * 60.0, rem + delta))
         st["duration"] = int(max(60, rem))
+    st["remaining"] = rem
     if st.get("running"):
         st["deadline"] = now + rem
     else:
@@ -528,20 +613,22 @@ def note_track(meta: dict | None) -> None:
 def ui_colors(pal: dict, theme: str, active: bool = False) -> dict:
     if theme == "brutal":
         return {
-            "border": pal["fg"] if active else pal["muted"],
+            "border": pal["fg"] if active else pal["accent_dim"],
             "title_fg": pal["bg"],
             "title_bg": pal["accent"] if active else pal["accent2"],
             "side": pal["fg"],
             "rule": pal["fg"],
             "label": pal["yellow"],
+            "fill": pal["surface"] if active else pal["bg"],
         }
     return {
-        "border": pal["accent"] if active else pal["overlay"],
-        "title_fg": pal["accent"] if not active else pal["accent2"],
+        "border": pal["accent"] if active else C.mix_hex(pal["surface"], pal["overlay"], 0.55),
+        "title_fg": pal["accent2"] if active else pal["accent"],
         "title_bg": None,
-        "side": pal["overlay"] if not active else pal["accent_dim"],
-        "rule": pal["overlay"],
+        "side": C.mix_hex(pal["surface"], pal["overlay"], 0.85),
+        "rule": C.mix_hex(pal["surface"], pal["overlay"], 0.7),
         "label": pal["muted"],
+        "fill": C.mix_hex(pal["surface"], pal["overlay"], 0.42) if active else pal["surface"],
     }
 
 
@@ -550,6 +637,7 @@ def card(f: C.Frame, pal: dict, theme: str, row: int, col: int, w: int, h: int,
     if w < 4 or h < 3 or row < 1 or row + h - 1 > f.h or col < 1 or col + w - 1 > f.w:
         return None
     uc = ui_colors(pal, theme, active)
+    f.fill_rect(row, col, w, h, uc["fill"])
     if theme == "brutal":
         label = f" {title.upper()} "
         inner = max(0, w - 3 - C.vis_len(label))
@@ -593,28 +681,70 @@ def clip_ansi_pad(text: str, width: int) -> str:
 
 # --------------------------------------------------------------------------- pages
 
+def keycap(pal: dict, theme: str, key: str) -> str:
+    if theme == "brutal":
+        return C.paint(f" {key.upper()} ", pal["bg"], pal["accent"], bold=True)
+    return C.paint(f" {key} ", pal["accent2"], pal["overlay"], bold=True)
+
+
 def draw_header(f: C.Frame, pal: dict, theme: str, page: str, now_dt: datetime) -> None:
     w = f.w
-    brand = C.paint("◆ RYU BOARD", pal["accent"], None, bold=True) if theme != "brutal" else C.paint("█ RYU BOARD", pal["fg"], None, bold=True)
-    f.put(1, 2, brand)
-    x = 14
-    for p in PAGES:
+    if theme == "brutal":
+        brand_full = C.paint("█ RYU", pal["fg"], None, bold=True) + C.paint(" / BOARD", pal["muted"])
+        brand_short = C.paint("█ RYU", pal["fg"], None, bold=True)
+    else:
+        brand_full = C.paint("◆ ryu", pal["accent2"], None, bold=True) + C.paint(" / board", pal["muted"])
+        brand_short = C.paint("◆ ryu", pal["accent2"], None, bold=True)
+
+    def pill(p: str) -> tuple[str, int]:
         label = f" {p.upper() if theme == 'brutal' else p} "
         if p == page:
-            f.put(1, x, C.paint(label, pal["bg"], pal["accent"], bold=True))
-        else:
-            f.put(1, x, C.paint(label, pal["muted"]))
-        x += C.vis_len(label) + 1
-    theme_label = theme.upper() if theme == "brutal" else "glass"
-    clock_text = now_dt.strftime("%H:%M:%S")
-    right = C.paint(theme_label, pal["accent_dim"]) + "  " + C.paint(clock_text, pal["accent2"], None, bold=True)
-    rx = w - 2 - C.vis_len(right) + 1
-    if rx > x + 1:
-        f.put(1, rx, right)
+            return C.paint(label, pal["bg"], pal["accent"], bold=True), len(label)
+        return C.paint(label, pal["muted"]), len(label)
+
+    theme_label = theme if theme == "glass" else "BRUTAL"
+    chip = C.paint(f" {theme_label} ", pal["muted"], pal["surface"])
+    clock = C.paint(now_dt.strftime("%H:%M:%S"), pal["accent2"], None, bold=True)
+    right_full = chip + "  " + clock
+
+    full_pills = [pill(p) for p in PAGES]
+    x = 2 + C.vis_len(brand_full) + 3
+    for _, lw in full_pills:
+        x += lw + 1
+    full_layout = w - 2 - C.vis_len(right_full) + 1 > x + 1
+    if full_layout:
+        brand, pills, right = brand_full, full_pills, right_full
+    else:
+        # compact header: short brand, active page only, clock (chip if it fits)
+        brand, pills = brand_short, [pill(page)]
+        used = 2 + C.vis_len(brand) + 2 + sum(lw + 1 for _, lw in pills)
+        right = right_full if w - 2 - C.vis_len(right_full) + 1 > used else clock
+        if w - 2 - C.vis_len(right) + 1 <= used:
+            right = ""
+    f.put(1, 2, brand)
+    x = 2 + C.vis_len(brand) + (3 if full_layout else 2)
+    for txt, lw in pills:
+        f.put(1, x, txt)
+        x += lw + 1
+    if right:
+        f.put(1, w - 2 - C.vis_len(right) + 1, right)
+    rule_col = C.mix_hex(pal["bg"], pal["overlay"], 0.7)
+    if w >= 6:
+        f.put(2, 2, C.paint("─" * (w - 4), rule_col), w - 4)
 
 
-def draw_footer(f: C.Frame, pal: dict, hints: str) -> None:
-    f.put_plain(f.h, 2, C.clip_plain(hints, max(1, f.w - 3)), pal["muted"], max(1, f.w - 3))
+def draw_footer(f: C.Frame, pal: dict, theme: str, hints: list[tuple[str, str]]) -> None:
+    x = 2
+    limit = f.w - 1
+    for key, label in hints:
+        cap = keycap(pal, theme, key)
+        need = C.vis_len(cap) + 1 + C.vis_len(label)
+        if x + need > limit:
+            break
+        f.put(f.h, x, cap)
+        x += C.vis_len(cap) + 1
+        f.put_plain(f.h, x, label, pal["muted"])
+        x += C.vis_len(label) + 2
 
 
 def draw_calendar_body(f: C.Frame, pal: dict, y: int, x: int, w: int, h: int, now_dt: datetime) -> None:
@@ -626,20 +756,27 @@ def draw_calendar_body(f: C.Frame, pal: dict, y: int, x: int, w: int, h: int, no
     left = C.paint(time_txt, pal["accent2"], None, bold=True) + C.paint(secs, pal["muted"])
     f.put(y, x, left)
     if w > C.vis_len(left) + C.vis_len(date_txt) + 2:
-        f.put_plain(y, x + w - C.vis_len(date_txt), date_txt, pal["fg"])
+        f.put_plain(y, x + w - C.vis_len(date_txt), date_txt, pal["muted"])
     if h < 3:
         return
     month_title = now_dt.strftime("%B %Y")
-    f.put(y + 1, x + max(0, (w - C.vis_len(month_title)) // 2), C.paint(month_title, pal["accent"], None, bold=True), min(w, C.vis_len(month_title)))
+    mt_w = C.vis_len(month_title)
+    side_w = max(2, (w - mt_w - 6) // 2)
+    line = (C.paint("─" * side_w, pal["accent_dim"]) + "  "
+            + C.paint(month_title, pal["accent"], None, bold=True) + "  "
+            + C.paint("─" * side_w, pal["accent_dim"]))
+    line_w = min(w, C.vis_len(line))
+    f.put(y + 1, x + max(0, (w - line_w) // 2), C.clip_ansi(line, line_w), line_w)
     if h < 4:
         return
     days = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
     start = x + max(0, (w - 20) // 2)
-    hdr = " ".join(C.paint(d, pal["muted"]) for d in days)
-    f.put(y + 2, start, hdr, min(w, 27))
+    hdr_parts = [C.paint(d, pal["accent_dim"] if i >= 5 else pal["muted"]) for i, d in enumerate(days)]
+    f.put(y + 2, start, " ".join(hdr_parts), min(w, 20))
     weeks = calendar.Calendar(firstweekday=0).monthdayscalendar(now_dt.year, now_dt.month)
     today = now_dt.day
-    for wi, week in enumerate(weeks[: max(0, h - 3)]):
+    max_weeks = max(0, h - 3 - (1 if h >= 10 else 0))
+    for wi, week in enumerate(weeks[:max_weeks]):
         row_parts: list[str] = []
         for di, day in enumerate(week):
             if day == 0:
@@ -652,12 +789,14 @@ def draw_calendar_body(f: C.Frame, pal: dict, y: int, x: int, w: int, h: int, no
                 row_parts.append(C.paint(cell, pal["accent_dim"]))
             else:
                 row_parts.append(C.paint(cell, pal["fg"]))
-        f.put(y + 3 + wi, start, " ".join(row_parts), min(w, 27))
+        f.put(y + 3 + wi, start, " ".join(row_parts), min(w, 20))
     if h >= 10:
         day_of_year = now_dt.timetuple().tm_yday
         days_in_year = 366 if calendar.isleap(now_dt.year) else 365
-        note = f"week {now_dt.isocalendar().week:02d}  ·  day {day_of_year}/{days_in_year}"
-        f.put_plain(y + 9, x, C.clip_plain(note, w), pal["muted"], w)
+        f.put_plain(y + 9, x, f"week {now_dt.isocalendar().week:02d}", pal["accent_dim"])
+        right = f"day {day_of_year}/{days_in_year}"
+        if w >= 14 + C.vis_len(right) + 2:
+            f.put_plain(y + 9, x + w - C.vis_len(right), right, pal["accent_dim"])
 
 
 def draw_system_body(f: C.Frame, pal: dict, y: int, x: int, w: int, h: int) -> None:
@@ -666,54 +805,86 @@ def draw_system_body(f: C.Frame, pal: dict, y: int, x: int, w: int, h: int) -> N
     with LOCK:
         st = dict(STATS)
     lines: list[str] = []
-    bar_w = max(6, w - 30)
+    label_w = 4
+    val_w = 10
+    bar_w = max(8, w - label_w - 2 - val_w - 1)
+
+    def lbl(name: str) -> str:
+        return C.paint(f"{name:<{label_w}}", pal["muted"])
+
+    def gauge(name: str, frac: float, value: str, color: str | None = None) -> str:
+        return (lbl(name) + " " + bar(max(0.0, min(1.0, frac)), bar_w, pal, color) + " "
+                + C.paint(f"{value:>{val_w}}", pal["fg"], None, bold=True))
+
     cpu = st.get("cpu")
-    cpu_txt = "—" if cpu is None else f"{cpu:4.0f}%"
-    lines.append(
-        C.paint("CPU ", pal["muted"]) + (bar((cpu or 0) / 100.0, bar_w, pal) if cpu is not None else C.paint("░" * bar_w, pal["overlay"]))
-        + " " + C.paint(cpu_txt, pal["fg"], None, bold=True)
-    )
+    lines.append(gauge("CPU", 0.0 if cpu is None else cpu / 100.0, "—" if cpu is None else f"{cpu:3.0f}%"))
     gpu = st.get("gpu")
     if gpu is None:
-        gpu_txt = C.paint("GPU ", pal["muted"]) + C.paint("no utilisation sensor", pal["accent_dim"])
+        lines.append(lbl("GPU") + " " + C.paint("no utilisation sensor", pal["accent_dim"]))
     else:
-        gtxt = f"GPU  util {gpu:3.0f}%"
+        gtxt = f"{gpu:3.0f}%"
         if st.get("gpu_temp") is not None:
-            gtxt += f"  temp {st['gpu_temp']:.0f}°C"
-        gpu_txt = C.paint("GPU ", pal["muted"]) + C.paint(gtxt[4:].strip(), pal["fg"], None, bold=True)
-    lines.append(gpu_txt)
-    temp = st.get("temp")
-    if temp is None:
-        lines.append(C.paint("TEMP ", pal["muted"]) + C.paint("no sensor", pal["accent_dim"]))
-    else:
-        label = st.get("temp_label") or "sensor"
-        lines.append(C.paint("TEMP ", pal["muted"]) + C.paint(f"{temp:.0f}°C", pal["fg"], None, bold=True)
-                     + C.paint(f"  {label}", pal["muted"]))
+            gtxt += f" {st['gpu_temp']:2.0f}°C"
+        lines.append(gauge("GPU", gpu / 100.0, gtxt))
     mem = st.get("mem")
     if mem:
         used, total, frac = mem
-        lines.append(C.paint("MEM  ", pal["muted"]) + bar(frac, bar_w, pal)
-                     + " " + C.paint(f"{used:.1f}/{total:.1f}G", pal["fg"]))
+        lines.append(gauge("MEM", frac, f"{used:.1f}/{total:.1f}G"))
     else:
-        lines.append(C.paint("MEM  ", pal["muted"]) + C.paint("—", pal["accent_dim"]))
+        lines.append(lbl("MEM") + " " + C.paint("—", pal["accent_dim"]))
+    swap = st.get("swap")
+    if swap and swap[0] > 0.001:
+        used, total, frac = swap
+        lines.append(gauge("SWAP", frac, f"{used:.1f}/{total:.1f}G"))
+    temp = st.get("temp")
+    if temp is None:
+        lines.append(lbl("TEMP") + " " + C.paint("no sensor", pal["accent_dim"]))
+    else:
+        tlabel = st.get("temp_label") or "sensor"
+        ttxt = f"{temp:.0f}°C"
+        gap = max(1, w - label_w - 1 - C.vis_len(ttxt) - C.vis_len(tlabel))
+        lines.append(lbl("TEMP") + " " + C.paint(ttxt, pal["fg"], None, bold=True)
+                     + " " * gap + C.paint(tlabel, pal["accent_dim"]))
     bat = st.get("battery")
     if bat is not None:
         bs = st.get("bat_status") or ""
-        btxt = f"{bat:.0f}% {bs}".strip()
-        lines.append(C.paint("BAT  ", pal["muted"]) + C.paint(btxt, pal["accent2"] if bat < 20 else pal["fg"]))
+        btxt = f"{bat:3.0f}%"
+        extra = f" {bs}" if bs else ""
+        bw = max(6, w - label_w - 2 - C.vis_len(btxt) - C.vis_len(extra))
+        line = (lbl("BAT") + " " + bar(max(0.0, min(1.0, bat / 100.0)), bw, pal,
+                                        pal["yellow"] if bat < 20 else None)
+                + " " + C.paint(btxt, pal["fg"], None, bold=True))
+        if extra and bw >= 6:
+            line += C.paint(extra, pal["muted"])
+        lines.append(line)
     load = st.get("load") or (0.0, 0.0, 0.0)
     up = st.get("uptime") or 0.0
     up_h = int(up // 3600)
     up_m = int((up % 3600) // 60)
-    lines.append(C.paint("LOAD ", pal["muted"]) + C.paint(f"{load[0]:.2f} {load[1]:.2f} {load[2]:.2f}", pal["fg"])
-                 + C.paint(f"  ·  up {up_h}h{up_m:02d}m  ·  {st.get('cores', '?')} cores", pal["muted"]))
-    swap = st.get("swap")
-    if swap and swap[0] > 0.001:
-        used, total, frac = swap
-        lines.append(C.paint("SWAP ", pal["muted"]) + bar(frac, bar_w, pal)
-                     + " " + C.paint(f"{used:.1f}/{total:.1f}G", pal["fg"]))
+    load_txt = f"{load[0]:.2f} {load[1]:.2f} {load[2]:.2f}"
+    extra = f"{st.get('cores', '?')} cores  ·  up {up_h}h{up_m:02d}m"
+    if w >= label_w + 1 + C.vis_len(load_txt) + C.vis_len(extra) + 2:
+        gap = w - label_w - 1 - C.vis_len(load_txt) - C.vis_len(extra)
+        lines.append(lbl("LOAD") + " " + C.paint(load_txt, pal["fg"]) + " " * gap + C.paint(extra, pal["accent_dim"]))
+    else:
+        lines.append(lbl("LOAD") + " " + C.paint(load_txt, pal["fg"]))
     for i, line in enumerate(lines[: max(0, h)]):
         f.put(y + i, x, clip_ansi_pad(line, w), w)
+
+
+def weather_glyph(desc: str) -> str:
+    d = (desc or "").lower()
+    for keys, glyph in (
+        (("thunder", "storm", "lightning"), "ϟ"),
+        (("snow", "sleet", "blizzard", "ice"), "❄"),
+        (("rain", "drizzle", "shower"), "☂"),
+        (("fog", "mist", "haze", "smoke", "dust"), "≋"),
+        (("cloud", "overcast"), "☁"),
+        (("sun", "clear", "fair", "sunny"), "☀"),
+    ):
+        if any(k in d for k in keys):
+            return glyph
+    return "◌"
 
 
 def draw_weather_body(f: C.Frame, pal: dict, y: int, x: int, w: int, h: int) -> None:
@@ -725,28 +896,32 @@ def draw_weather_body(f: C.Frame, pal: dict, y: int, x: int, w: int, h: int) -> 
         error = WEATHER["error"]
     if not data:
         msg = "fetching weather…" if fetching else "weather unavailable"
-        f.put_plain(y, x, msg, pal["fg"], w)
+        line = C.paint("◌  ", pal["accent_dim"]) + C.paint(msg, pal["fg"])
+        f.put(y, x, clip_ansi_pad(line, w), w)
+        hint_row = y + 1
         if error and not fetching and h >= 2:
-            f.put_plain(y + 1, x, "press w to retry · offline?", pal["muted"], w)
-        dir_hint = "press w to refresh"
-        if h >= 2:
-            f.put_plain(y + 1 if not (error and not fetching and h >= 2) else y + 2, x, dir_hint, pal["accent_dim"], w)
+            f.put_plain(hint_row, x, "press w to retry · offline?", pal["muted"], w)
+            hint_row = y + 2
+        if hint_row <= y + h - 1:
+            f.put_plain(hint_row, x, "press w to refresh", pal["accent_dim"], w)
         return
     temp = f"{data.get('temp', '?')}°C"
-    desc = data.get("desc", "—")
-    line1 = C.paint(temp, pal["accent2"], None, bold=True)
-    if w > C.vis_len(temp) + 2:
-        line1 += "  " + C.paint(C.clip_plain(desc, w - C.vis_len(temp) - 2), pal["fg"])
+    desc = data.get("desc", "—") or "—"
+    icon = weather_glyph(desc)
+    line1 = C.paint(icon, pal["accent"]) + "  " + C.paint(temp, pal["accent2"], None, bold=True)
+    if w > C.vis_len(icon) + 2 + C.vis_len(temp) + 2:
+        line1 += "  " + C.paint(C.clip_plain(desc, w - C.vis_len(icon) - 2 - C.vis_len(temp) - 2), pal["fg"])
     f.put(y, x, clip_ansi_pad(line1, w), w)
     if h < 2:
         return
     loc = data.get("city", "")
     if data.get("country"):
         loc = f"{loc}, {data['country']}" if loc else data["country"]
-    f.put_plain(y + 1, x, C.clip_plain(loc, w), pal["muted"], w)
+    f.put(y + 1, x, clip_ansi_pad(C.paint("◦ ", pal["accent_dim"]) + C.paint(C.clip_plain(loc, max(1, w - 2)), pal["muted"]), w), w)
     if h < 3:
         return
-    detail = f"feels {data.get('feels', '?')}°  ·  humidity {data.get('humidity', '?')}%  ·  wind {data.get('wind', '?')} km/h"
+    detail = (f"feels {data.get('feels', '?')}°  ·  humidity {data.get('humidity', '?')}%"
+              f"  ·  wind {data.get('wind', '?')} km/h")
     f.put_plain(y + 2, x, C.clip_plain(detail, w), pal["muted"], w)
     if h >= 4:
         if fetching:
@@ -758,8 +933,8 @@ def draw_weather_body(f: C.Frame, pal: dict, y: int, x: int, w: int, h: int) -> 
         else:
             age = max(0, int(time.time() - WEATHER["at"]))
             note = f"updated {age // 60}m ago" if age >= 60 else "updated just now"
-            color = pal["muted"]
-        f.put_plain(y + 3, x, C.clip_plain(note, w), color, w)
+            color = pal["accent_dim"]
+        f.put(y + 3, x, clip_ansi_pad(C.paint("· ", pal["accent_dim"]) + C.paint(C.clip_plain(note, max(1, w - 2)), color), w), w)
 
 
 def draw_art_tile(f: C.Frame, pal: dict, row: int, col: int, art_w: int, art_h: int, src: Path | None,
@@ -826,19 +1001,26 @@ def draw_now_body(f: C.Frame, pal: dict, y: int, x: int, w: int, h: int, meta: d
     if h < 1:
         return
     if not meta:
-        f.put_plain(y, x, "Nothing playing", pal["fg"], w, bold=True)
+        rows: list[tuple[str, str, bool]] = [("♪", pal["accent_dim"], True)]
         if h >= 2:
-            f.put_plain(y + 1, x, "Start a track in your player and it appears here.", pal["muted"], w)
+            rows.append(("nothing playing", pal["fg"], True))
         if h >= 3:
-            f.put_plain(y + 2, x, "space play/pause · n/p track · ←/→ seek", pal["accent_dim"], w)
+            rows.append(("start a track in your player — it appears here", pal["accent_dim"], False))
+        if h >= 5:
+            rows.append(("space play/pause · n/p track · ←/→ seek", pal["muted"], False))
+        top = y + max(0, (h - len(rows)) // 2)
+        for i, (txt, color, bold) in enumerate(rows):
+            txt = C.clip_plain(txt, w)
+            f.put_plain(top + i, x + max(0, (w - C.vis_len(txt)) // 2), txt, color, max(1, C.vis_len(txt)), bold=bold)
         return
     playing = meta.get("status") == "Playing"
     icon = "▶" if playing else "⏸"
-    status = "PLAYING" if playing else "PAUSED"
+    status = "playing" if playing else "paused"
     player = meta.get("player", "")
-    line = C.paint(f"{icon} {status}", pal["accent"] if playing else pal["muted"], None, bold=True)
-    if player and w > C.vis_len(f"{icon} {status}") + 6:
-        line += C.paint("  ·  " + C.clip_plain(player, max(4, w - C.vis_len(f"{icon} {status}") - 5)), pal["muted"])
+    chip_txt = f" {icon} {status} "
+    line = C.paint(chip_txt, pal["bg"], pal["accent"] if playing else pal["accent_dim"], bold=True)
+    if player and w > C.vis_len(chip_txt) + 6:
+        line += "  " + C.paint(C.clip_plain(player, max(4, w - C.vis_len(chip_txt) - 4)), pal["muted"])
     f.put(y, x, clip_ansi_pad(line, w), w)
     if h < 2:
         return
@@ -859,40 +1041,37 @@ def draw_now_body(f: C.Frame, pal: dict, y: int, x: int, w: int, h: int, meta: d
                 line2 += C.paint("  ·  " + artist, pal["muted"])
             f.put(body_y, x, clip_ansi_pad(line2, w), w)
         return
+    avail_h = max(1, body_h - 2)
     show_art = w >= 54 and body_h >= 8
     art_w = 0
     if show_art:
         art_w = min(26, max(16, w // 4))
-        art_h = min(body_h - 2, max(6, art_w // 2))
+        art_h = min(avail_h, max(6, art_w // 2))
         art_w = min(art_w, art_h * 2)
+        art_y = body_y + max(0, (avail_h - art_h) // 2)
         with ART_LOCK:
             src = ART.get("path")
-        draw_art_tile(f, pal, body_y, x, art_w, art_h, src, art_cache)
+        draw_art_tile(f, pal, art_y, x, art_w, art_h, src, art_cache)
         text_x = x + art_w + 2
         text_w = w - art_w - 2
     else:
         text_x = x
         text_w = w
 
-    ty = body_y
     title = meta.get("title") or "Unknown track"
-    for ln in wrap_text(title, text_w, 2):
-        if ty >= body_y + max(1, body_h - 4):
-            break
-        f.put_plain(ty, text_x, ln, pal["fg"], text_w, bold=True)
-        ty += 1
     artist = meta.get("artist") or ""
     album = meta.get("album") or ""
-    if artist and ty < body_y + body_h:
-        f.put_plain(ty, text_x, C.clip_plain(artist, text_w), pal["accent2"] if playing else pal["muted"], text_w)
+    block: list[tuple[str, str, bool]] = [(ln, pal["fg"], True) for ln in wrap_text(title, text_w, 2)]
+    if artist:
+        block.append((C.clip_plain(artist, text_w), pal["accent2"] if playing else pal["muted"], False))
+    if album and len(block) + 1 < avail_h:
+        block.append((C.clip_plain(album, text_w), pal["muted"], False))
+    ty = body_y + max(0, (avail_h - len(block)) // 2)
+    for btxt, color, bold in block[:avail_h]:
+        if ty > body_y + avail_h - 1:
+            break
+        f.put_plain(ty, text_x, btxt, color, text_w, bold=bold)
         ty += 1
-    if album and ty < body_y + body_h - 2:
-        f.put_plain(ty, text_x, C.clip_plain(album, text_w), pal["muted"], text_w)
-        ty += 1
-    if show_art and body_h >= 12:
-        hint = "full overlay: Super + Alt + M"
-        if ty < body_y + body_h - 2:
-            f.put_plain(ty + 1, text_x, C.clip_plain(hint, text_w), pal["accent_dim"], text_w)
 
     # progress + times at the bottom of the card body
     py = body_y + body_h - 2
@@ -900,14 +1079,15 @@ def draw_now_body(f: C.Frame, pal: dict, y: int, x: int, w: int, h: int, meta: d
         return
     bar_w = max(4, w)
     if length > 0:
-        f.put(py, x, C.progress_bar(position / length, bar_w, pal["accent"], pal["accent_dim"], "█", "░"), bar_w)
-        f.put_plain(py + 1, x, C.fmt_time(position), pal["fg"])
+        f.put(py, x, C.progress_bar(position / length, bar_w, pal["accent"], pal["overlay"], "━", "─"), bar_w)
+        f.put_plain(py + 1, x, C.fmt_time(position), pal["fg"], bold=True)
         tot = C.fmt_time(length)
-        if w > C.vis_len(tot) * 2 + 4:
-            mid = "⟡ playing" if playing else "❚❚ paused"
-            mid_col = x + max(0, (w - C.vis_len(mid)) // 2)
-            f.put_plain(py + 1, mid_col, mid, pal["muted"])
         f.put_plain(py + 1, x + max(0, w - C.vis_len(tot)), tot, pal["muted"])
+        hint = "full overlay · Super + Alt + M"
+        if w >= C.vis_len(tot) + C.vis_len(hint) + 12:
+            hx = x + max(C.vis_len(C.fmt_time(position)) + 4, (w - C.vis_len(hint)) // 2)
+            if hx + C.vis_len(hint) <= x + w - C.vis_len(tot) - 2:
+                f.put_plain(py + 1, hx, hint, pal["accent_dim"])
     else:
         f.put_plain(py, x, "live stream", pal["muted"], w)
 
@@ -919,16 +1099,22 @@ def draw_notes_preview(f: C.Frame, pal: dict, y: int, x: int, w: int, h: int, li
     while content and not content[-1].strip():
         content.pop()
     if not content or all(not ln.strip() for ln in content):
-        f.put_plain(y, x, "No notes yet — Tab to write.", pal["accent_dim"], w)
+        msg = "✎  no notes yet — Tab to write"
+        if C.vis_len(msg) <= w:
+            f.put_plain(y + max(0, (h - 1) // 2), x + (w - C.vis_len(msg)) // 2, msg, pal["accent_dim"])
+        else:
+            f.put_plain(y + max(0, (h - 1) // 2), x, C.clip_plain(msg, w), pal["accent_dim"], w)
         return
     tail = content[-h:]
     for i, ln in enumerate(tail):
-        f.put_plain(y + i, x, C.clip_plain(ln, w), pal["muted"] if i < len(tail) - 1 else pal["fg"], w)
+        last = i == len(tail) - 1
+        f.put_plain(y + i, x, "· ", pal["accent_dim"])
+        f.put_plain(y + i, x + 2, C.clip_plain(ln, max(1, w - 2)), pal["fg"] if last else pal["muted"], max(1, w - 2))
 
 
 def render_dashboard(f: C.Frame, pal: dict, theme: str, now_dt: datetime, meta: dict | None,
                      meta_at: float, mono_now: float, notes: list[str], art_cache: dict) -> None:
-    top = 2
+    top = 3
     bottom = f.h - 1
     left = 2
     avail = f.w - 3
@@ -1028,48 +1214,119 @@ def render_dashboard(f: C.Frame, pal: dict, theme: str, now_dt: datetime, meta: 
         draw_now_body(f, pal, y, left, avail, min(remaining, 3), meta, meta_at, art_cache, mono_now)
 
 
+PHASE_BADGES = {"work": "FOCUS", "break": "SHORT BREAK", "long": "LONG BREAK"}
+PHASE_NAMES = {"work": "focus", "break": "short break", "long": "long break"}
+
+
 def timer_text(t: dict, key: str, now: float) -> tuple[str, str, float | None]:
     val = timer_remaining(t, key, now)
     if key == "pomodoro":
-        phase = t["pomodoro"].get("phase", "work")
-        dur = float(t["pomodoro"]["durations"][phase])
-        label = f"{'work' if phase == 'work' else 'break'} · {int(dur // 60)} min"
+        pom = t["pomodoro"]
+        phase = pom.get("phase", "work")
+        dur = float(pom["durations"][phase])
+        label = f"{PHASE_NAMES.get(phase, 'focus')} · {int(round(dur / 60))} min"
         return C.fmt_time(val), label, (val / dur) if dur > 0 else None
     if key == "countdown":
         dur = max(1.0, float(t["countdown"].get("duration", 600)))
-        return C.fmt_time(val), f"target {int(dur // 60)} min", (val / dur) if dur > 0 else 0.0
+        return C.fmt_time(val), f"target {int(round(dur / 60))} min", (val / dur) if dur > 0 else 0.0
     return C.fmt_time(val, hours=val >= 3600, tenths=val < 3600), "elapsed", (val % 60) / 60.0
 
 
+def focus_tone(pal: dict, mode: str, timers: dict) -> str:
+    if mode == "pomodoro" and timers["pomodoro"].get("phase", "work") in ("break", "long"):
+        return pal["green"]
+    return pal["accent"]
+
+
+def pomodoro_next_phase(timers: dict) -> str:
+    pom = timers["pomodoro"]
+    phase = pom.get("phase", "work")
+    if phase == "work":
+        long_every = max(2, int(pom.get("long_every", 4)))
+        return "long" if int(pom.get("cycle", 0)) + 1 >= long_every else "break"
+    return "work"
+
+
+def cycle_dots(timers: dict, pal: dict) -> str:
+    pom = timers["pomodoro"]
+    long_every = max(2, int(pom.get("long_every", 4)))
+    done = max(0, min(long_every, int(pom.get("cycle", 0))))
+    return " ".join(C.paint("●" if i < done else "○", pal["accent"] if i < done else pal["accent_dim"])
+                    for i in range(long_every))
+
+
+def center_ansi(f: C.Frame, row: int, x: int, w: int, text: str) -> None:
+    tw = C.vis_len(text)
+    if tw > w:
+        text = C.clip_ansi(text, w)
+        tw = C.vis_len(text)
+    f.put(row, x + max(0, (w - tw) // 2), text, tw)
+
+
+def big_timer_layout(txt: str, bw: int, avail_h: int) -> tuple[int, int, list[str]]:
+    """Pick a block-digit size that fills the card while keeping proportions calm."""
+    dots_w = max(1, 6 * len(txt) - 1)
+    base_aspect = dots_w / 7.0
+    best: tuple[float, int, int] | None = None
+    for ys in (1, 2, 3):
+        rows_h = 7 * ys
+        if rows_h > avail_h:
+            continue
+        max_w = max(0, (bw - 2) // dots_w)
+        for sx in range(1, min(5, max_w, 2 * ys + 1) + 1):
+            width = dots_w * sx
+            aspect = width / (2.0 * rows_h)
+            penalty = 1.0 / (1.0 + abs(aspect / base_aspect - 1.0))
+            score = width * rows_h * penalty
+            if best is None or score > best[0]:
+                best = (score, sx, ys)
+    if not best:
+        return 0, 0, []
+    _, sx, ys = best
+    return sx, ys, C.big_text(txt, scale=sx, gap=1, yscale=ys)
+
+
 def render_focus(f: C.Frame, pal: dict, theme: str, timers: dict, now: float) -> None:
-    top = 2
+    top = 3
     bottom = f.h - 1
     left = 2
     avail = f.w - 3
     content_h = bottom - top + 1
-    if content_h < 6 or avail < 24:
+    if content_h < 5 or avail < 24:
         f.put_plain(top, left, "terminal too small", pal["muted"])
         return
     mode = timers["mode"]
-    chip_h = 5
-    chip_gap = 2
-    if avail >= 66 and content_h >= 16:
-        chip_w = (avail - 2 * chip_gap) // 3
+    tone = focus_tone(pal, mode, timers)
+
+    strip_h = 4 if (avail >= 66 and content_h >= 18) else 0
+    if strip_h:
+        gap = 2
+        chip_w = (avail - 2 * gap) // 3
         for i, key in enumerate(MODES):
-            x = left + i * (chip_w + chip_gap)
+            x = left + i * (chip_w + gap)
             active = key == mode
-            box = card(f, pal, theme, top, x, chip_w, chip_h, f"{i + 1} · {key}", active=active)
-            if box:
-                by, bx, bw, bh = box
-                txt, label, _ = timer_text(timers, key, now)
-                running = bool(timers[key].get("running"))
-                f.put_plain(by, bx, f"{txt}", pal["accent2"] if active else pal["fg"], bw, bold=active)
-                if bh >= 2:
-                    state = "● running" if running else "○ paused"
-                    f.put_plain(by + 1, bx, C.clip_plain(f"{state} · {label}", bw), pal["accent"] if running else pal["muted"], bw)
-        main_y = top + chip_h + 1
+            box = card(f, pal, theme, top, x, chip_w, strip_h, f"{i + 1} · {key}", active=active)
+            if not box:
+                continue
+            by, bx, bw, bh = box
+            txt, label, _ = timer_text(timers, key, now)
+            running = bool(timers[key].get("running"))
+            finished = key != "stopwatch" and timer_remaining(timers, key, now) <= 0.05
+            state_txt = "● running" if running else ("■ done" if finished else "○ paused")
+            ktone = focus_tone(pal, key, timers)
+            state_col = ktone if running else (pal["yellow"] if finished else pal["muted"])
+            f.put_plain(by, bx, txt, pal["accent2"] if active else pal["fg"], bold=True)
+            if bw > C.vis_len(txt) + C.vis_len(state_txt) + 2:
+                f.put(by, bx + bw - C.vis_len(state_txt), C.paint(state_txt, state_col), C.vis_len(state_txt))
+            if bh >= 2:
+                dots = cycle_dots(timers, pal) if key == "pomodoro" and bw >= 30 else ""
+                dw = C.vis_len(dots)
+                f.put_plain(by + 1, bx, C.clip_plain(label, max(1, bw - (dw + 2 if dw else 0))),
+                            pal["accent"] if active else pal["muted"])
+                if dw:
+                    f.put(by + 1, bx + bw - dw, dots, dw)
+        main_y = top + strip_h + 1
     else:
-        # compact chip line
         chips = []
         for i, key in enumerate(MODES):
             txt, _, _ = timer_text(timers, key, now)
@@ -1078,59 +1335,219 @@ def render_focus(f: C.Frame, pal: dict, theme: str, timers: dict, now: float) ->
         f.put(top, left, C.clip_ansi("  ".join(chips), avail), avail)
         main_y = top + 2
     main_h = bottom - main_y + 1
-    if main_h < 4:
+    if main_h < 3:
         return
-    box = card(f, pal, theme, main_y, left, avail, main_h, f"focus · {mode}", active=True)
+
+    wide = mode == "pomodoro" and avail >= 104 and content_h >= 26 and main_h >= 20
+    if wide:
+        side_w = max(34, min(42, int(avail * 0.27)))
+        main_w = avail - side_w - 2
+        side_x = left + main_w + 2
+    else:
+        side_w = 0
+        main_w = avail
+        side_x = 0
+    box = card(f, pal, theme, main_y, left, main_w, main_h, f"focus · {mode}", active=True)
     if not box:
         return
     by, bx, bw, bh = box
     txt, label, frac = timer_text(timers, mode, now)
     running = bool(timers[mode].get("running"))
-    status = "● RUNNING" if running else ("■ FINISHED" if mode != "stopwatch" and timer_remaining(timers, mode, now) <= 0.05 else "○ PAUSED")
-    status_color = pal["accent"] if running else pal["muted"]
+    finished = mode != "stopwatch" and timer_remaining(timers, mode, now) <= 0.05
+    phase = timers["pomodoro"].get("phase", "work") if mode == "pomodoro" else ""
+    status_txt = "running" if running else ("finished" if finished else "paused")
+    if theme == "brutal":
+        status_txt = status_txt.upper()
+    status_dot = "●" if running else ("■" if finished else "○")
+    status_color = tone if running else (pal["yellow"] if finished else pal["muted"])
 
-    # choose a block-digit scale that fits the inner card
-    n = len(txt)
-    per = max(1, 6 * n - 1)
-    scale = min(6, max(0, (bw - 2) // per), max(0, (bh - 7) // 7))
-    big_rows = C.big_text(txt, scale=scale, gap=1) if scale >= 1 else []
-    if scale < 1:
-        scale = 0
-        plain = C.paint("  " + txt, pal["accent2"], None, bold=True)
-        big_rows = [""] * 0 + [plain]
-        row_h = 1
-    else:
-        row_h = 7
-    footer_lines = 4 if bh >= row_h + 4 else 2
-    inner_top = by + max(0, (bh - row_h - footer_lines) // 2)
+    if bh < 10:
+        # tiny card: plain timer + status (+ bar when it fits)
+        plain = "  " + txt + "  "
+        col = bx + max(0, (bw - C.vis_len(plain)) // 2)
+        f.put(by, col, C.paint(plain, pal["accent2"], None, bold=True))
+        if bh >= 2:
+            center_ansi(f, by + 1, bx, bw,
+                        C.paint(f"{status_dot} {status_txt}", status_color, bold=running)
+                        + C.paint("  ·  " + label, pal["muted"]))
+        if bh >= 4 and mode != "stopwatch":
+            prog = 1.0 - (frac or 0.0)
+            pbw = max(6, min(bw - 4, int(bw * 0.6)))
+            f.put(by + 3, bx + max(0, (bw - pbw) // 2),
+                  C.progress_bar(prog, pbw, tone, pal["overlay"], "━", "─"), pbw)
+        return
+
+    want_extra = mode == "pomodoro" and not wide
+    header_h = 1 if bh >= 12 else 0
+    extra_h = 1 if want_extra and bh >= 14 else 0
+    cluster_total = 3 + extra_h
+    region_h = max(1, bh - header_h - cluster_total)
+    pick_h = region_h - 1 if region_h >= 9 else region_h
+    scale, ys, big_rows = big_timer_layout(txt, bw, pick_h)
+    region_top = by + header_h
+    if header_h:
+        badge = PHASE_BADGES.get(phase, "FOCUS") if mode == "pomodoro" else mode.upper()
+        pill = C.paint(f" {status_dot} {badge} ", pal["bg"], tone if running or finished else pal["accent_dim"], bold=True)
+        f.put(by, bx, pill, C.vis_len(C.strip_ansi(pill)))
+        bits: list[str] = []
+        if mode == "pomodoro":
+            if running and not finished:
+                rem = timer_remaining(timers, mode, now)
+                bits.append(f"ends {time.strftime('%H:%M', time.localtime(now + rem))}")
+            bits.append("auto on" if timers["pomodoro"].get("auto") else "auto off")
+        elif mode == "countdown":
+            if running and not finished:
+                rem = timer_remaining(timers, mode, now)
+                bits.append(f"ends {time.strftime('%H:%M', time.localtime(now + rem))}")
+            else:
+                bits.append("done" if finished else "paused")
+        else:
+            bits.append("counting" if running else "paused")
+        right_txt = "  ·  ".join(bits)
+        if C.vis_len(C.strip_ansi(pill)) + 2 + C.vis_len(right_txt) <= bw:
+            f.put(by, bx + bw - C.vis_len(right_txt), C.paint(right_txt, pal["accent_dim"] if not running else pal["muted"]),
+                  C.vis_len(right_txt))
+
     if scale >= 1:
+        rows_h = len(big_rows)
+        digits_y = region_top + max(0, (region_h - rows_h) // 2)
         for i, row in enumerate(big_rows):
-            color = pal["accent2"] if i < 2 else (pal["accent"] if i < 5 else pal["accent_dim"])
             if theme == "brutal":
-                color = pal["fg"] if i % 2 == 0 else pal["accent2"]
-            text = C.paint(row, color, None, bold=True)
+                color = pal["fg"] if (i // max(1, ys)) % 2 == 0 else pal["accent2"]
+            else:
+                t = i / max(1, rows_h - 1)
+                if t < 0.55:
+                    color = C.mix_hex(pal["accent2"], pal["accent"], t / 0.55)
+                else:
+                    color = C.mix_hex(pal["accent"], pal["accent_dim"], (t - 0.55) / 0.45)
             col = bx + max(0, (bw - C.vis_len(row)) // 2)
-            f.put(inner_top + i, col, text, min(bw, C.vis_len(row)))
-        cursor_row = inner_top + row_h + 1
+            f.put(digits_y + i, col, C.paint(row, color, None, bold=True), min(bw, C.vis_len(row)))
     else:
-        col = bx + max(0, (bw - C.vis_len("  " + txt)) // 2)
-        f.put(inner_top, col, big_rows[0], min(bw, C.vis_len("  " + txt)))
-        cursor_row = inner_top + 2
-    if cursor_row <= by + bh - 1:
-        mid = f"{status}  ·  {label}"
-        f.put_plain(cursor_row, bx, mid, status_color, width=bw, bold=running)
-    if frac is not None and cursor_row + 1 <= by + bh - 1 and bh >= row_h + 3:
-        pbw = max(10, min(bw - 4, int(bw * 0.66)))
-        px = bx + max(0, (bw - pbw) // 2)
-        f.put(cursor_row + 1, px, bar(frac if mode != "countdown" else frac, pbw, pal), pbw)
-    if cursor_row + 2 <= by + bh - 1:
-        hint = "space start/pause   ·   r reset   ·   +/- adjust 1 min   ·   1/2/3 pick timer"
-        f.put_plain(cursor_row + 2, bx, C.clip_plain(hint, bw), pal["muted"], bw)
+        plain = "  " + txt + "  "
+        digits_y = region_top + max(0, (region_h - 1) // 2)
+        col = bx + max(0, (bw - C.vis_len(plain)) // 2)
+        f.put(digits_y, col, C.paint(plain, pal["accent2"], None, bold=True))
+
+    cy = by + bh - cluster_total
+    center_ansi(f, cy, bx, bw,
+                C.paint(f"{status_dot} {status_txt}", status_color, bold=running)
+                + C.paint("   ·   " + label, pal["muted"]))
+    if mode == "stopwatch":
+        prog = frac if frac is not None else 0.0
+    else:
+        prog = 1.0 - (frac if frac is not None else 0.0)
+    if finished:
+        prog = 1.0
+    prog = max(0.0, min(1.0, prog))
+    pbw = max(8, min(bw - 6, int(bw * 0.72)))
+    px = bx + max(0, (bw - pbw) // 2)
+    full_ch, rest_ch = ("█", "░") if theme == "brutal" else ("━", "─")
+    empty_col = pal["accent_dim"] if theme == "brutal" else pal["overlay"]
+    f.put(cy + 1, px, C.progress_bar(prog, pbw, tone, empty_col, full_ch, rest_ch), pbw)
+    if mode in ("pomodoro", "countdown"):
+        if mode == "pomodoro":
+            dur = float(timers["pomodoro"]["durations"].get(phase, 0.0))
+        else:
+            dur = float(timers["countdown"].get("duration", 0.0))
+        rem = timer_remaining(timers, mode, now)
+        elapsed = dur if finished else max(0.0, dur - rem)
+        left_txt = C.fmt_time(elapsed)
+        right_txt = "of " + C.fmt_time(dur)
+        f.put_plain(cy + 2, bx, left_txt, pal["fg"])
+        f.put_plain(cy + 2, bx + max(0, bw - C.vis_len(right_txt)), right_txt, pal["muted"])
+    elif mode == "stopwatch":
+        f.put_plain(cy + 2, bx, "elapsed", pal["accent_dim"])
+        right_txt = "stopwatch"
+        f.put_plain(cy + 2, bx + max(0, bw - C.vis_len(right_txt)), right_txt, pal["accent_dim"])
+
+    if extra_h and cy + 3 <= by + bh - 1:
+        pom = timers["pomodoro"]
+        long_every = max(2, int(pom.get("long_every", 4)))
+        cyc = max(0, min(long_every, int(pom.get("cycle", 0))))
+        nxt = PHASE_NAMES[pomodoro_next_phase(timers)]
+        line = (cycle_dots(timers, pal) + C.paint(f"   {cyc} of {long_every} sessions", pal["muted"])
+                + C.paint("   ·   ", pal["accent_dim"]) + C.paint(f"next {nxt}", pal["accent"]))
+        center_ansi(f, cy + 3, bx, bw, line)
+
+    if not wide:
+        return
+    # side column: cycle plan, today's log, quick controls
+    pom = timers["pomodoro"]
+    long_every = max(2, int(pom.get("long_every", 4)))
+    cyc = max(0, min(long_every, int(pom.get("cycle", 0))))
+    right_h = main_h
+    plan_h = 11 if right_h < 28 else min(15, 11 + (right_h - 28) // 2)
+    today_h = 7
+    controls_h = right_h - plan_h - today_h - 2
+    if controls_h < 6:
+        controls_h = 0
+        plan_h = max(9, right_h - today_h - 1)
+    y = main_y
+    box = card(f, pal, theme, y, side_x, side_w, plan_h, "pomodoro plan")
+    if box:
+        py_, px_, pw_, ph_ = box
+        dots_line = "  ".join(C.paint("●" if i < cyc else "○", tone if i < cyc else pal["accent_dim"]) for i in range(long_every))
+        center_ansi(f, py_, px_, pw_, dots_line)
+        if ph_ >= 2:
+            center_ansi(f, py_ + 1, px_, pw_, C.paint(f"{cyc} of {long_every} sessions", pal["muted"]))
+        row = py_ + 3
+        if row <= py_ + ph_ - 1:
+            rule_col = pal["fg"] if theme == "brutal" else pal["overlay"]
+            f.put(row, px_, C.paint(("━" if theme == "brutal" else "─") * pw_, rule_col), pw_)
+            row += 1
+
+        def kv(r: int, k: str, v: str, vcol: str) -> None:
+            if r > py_ + ph_ - 1:
+                return
+            f.put_plain(r, px_, k, pal["muted"])
+            vmax = max(1, pw_ - C.vis_len(k) - 2)
+            vt = C.clip_plain(v, vmax)
+            f.put_plain(r, px_ + max(0, pw_ - C.vis_len(vt)), vt, vcol, C.vis_len(vt), bold=True)
+
+        durs = pom["durations"]
+        kv(row, "next", PHASE_NAMES[pomodoro_next_phase(timers)], tone)
+        kv(row + 1, "lengths", f"{int(round(durs['work'] / 60))} / {int(round(durs['break'] / 60))} / {int(round(durs['long'] / 60))} min",
+           pal["fg"])
+        auto_on = bool(pom.get("auto"))
+        kv(row + 2, "auto-start", "on" if auto_on else "off", tone if auto_on else pal["muted"])
+    y += plan_h + 1
+    box = card(f, pal, theme, y, side_x, side_w, today_h, "today")
+    if box:
+        py_, px_, pw_, ph_ = box
+        sessions = int(pom.get("sessions", 0))
+        focus_min = int(pom.get("focus_secs", 0)) // 60
+        f.put_plain(py_, px_, "sessions", pal["muted"])
+        stxt = str(sessions)
+        f.put_plain(py_, px_ + max(0, pw_ - C.vis_len(stxt)), stxt, pal["accent2"], bold=True)
+        if ph_ >= 2:
+            f.put_plain(py_ + 1, px_, "focus time", pal["muted"])
+            mtxt = f"{focus_min} min"
+            f.put_plain(py_ + 1, px_ + max(0, pw_ - C.vis_len(mtxt)), mtxt, pal["fg"], bold=True)
+        if ph_ >= 4:
+            rule_col = pal["fg"] if theme == "brutal" else pal["overlay"]
+            f.put(py_ + 2, px_, C.paint(("━" if theme == "brutal" else "─") * pw_, rule_col), pw_)
+            f.put_plain(py_ + 3, px_, "long break every", pal["muted"])
+            etxt = f"{long_every} sessions"
+            f.put_plain(py_ + 3, px_ + max(0, pw_ - C.vis_len(etxt)), etxt, pal["muted"])
+    if controls_h >= 6:
+        y += today_h + 1
+        box = card(f, pal, theme, y, side_x, side_w, controls_h, "keys")
+        if box:
+            cy_, cx_, cw_, ch_ = box
+            controls = [
+                ("space", "start / pause"), ("s", "skip phase"), ("a", "auto-start"),
+                ("+/-", "adjust 1 min"), ("r", "reset"), ("?", "all keybinds"),
+            ]
+            key_w = 5
+            for i, (k, d) in enumerate(controls[:ch_]):
+                kt = C.paint(f"{k:<{key_w}}", pal["accent2"], None, True)
+                dt = C.clip_plain(d, max(1, cw_ - key_w - 1))
+                f.put(cy_ + i, cx_, kt + " " + C.paint(dt, pal["muted"]), cw_)
 
 
 def render_notes(f: C.Frame, pal: dict, theme: str, notes: list[str], cur_row: int, cur_col: int,
                  top_line: int, dirty: bool, saved_at: float) -> tuple[int, tuple[int, int]]:
-    top = 2
+    top = 3
     bottom = f.h - 1
     left = 2
     avail = f.w - 3
@@ -1145,7 +1562,7 @@ def render_notes(f: C.Frame, pal: dict, theme: str, notes: list[str], cur_row: i
     if bh < 3:
         return top_line, (cur_row, cur_col)
     state = "unsaved changes" if dirty else (f"saved {time.strftime('%H:%M', time.localtime(saved_at))}" if saved_at else "saved")
-    info = C.paint("Ctrl+S save · Tab pages · Esc dashboard · Ctrl+Q quit", pal["muted"])
+    info = C.paint("Ctrl+S save · Ctrl+K keys · Tab pages · Esc dashboard", pal["muted"])
     right = C.paint(state, pal["yellow"] if dirty else pal["accent_dim"])
     f.put(by, bx, C.clip_ansi(info, max(0, bw - C.vis_len(state) - 2)), max(0, bw - C.vis_len(state) - 2))
     if bw > C.vis_len(state) + 4:
@@ -1206,25 +1623,297 @@ def render_notes(f: C.Frame, pal: dict, theme: str, notes: list[str], cur_row: i
     return top_line, (cur_row, cur_col)
 
 
+# --------------------------------------------------------------------------- keybind sheet
+
+BINDS_FILE = Path.home() / ".config" / "hypr" / "binds.lua"
+
+KEY_TOKEN_NAMES = {
+    "SUPER": "Super", "CTRL": "Ctrl", "SHIFT": "Shift", "ALT": "Alt",
+    "Return": "Enter",
+    "bracketright": "]", "bracketleft": "[", "slash": "/", "period": ".", "comma": ",",
+    "equal": "=", "minus": "-",
+    "mouse_down": "Scroll Down", "mouse_up": "Scroll Up",
+    "mouse:272": "Drag", "mouse:273": "Resize",
+}
+
+HW_KEY_NAMES = {
+    "XF86AudioRaiseVolume": "Vol +", "XF86AudioLowerVolume": "Vol −", "XF86AudioMute": "Mute",
+    "XF86AudioMicMute": "Mic Mute", "XF86MonBrightnessUp": "Bright +",
+    "XF86MonBrightnessDown": "Bright −", "XF86AudioNext": "Next Track",
+    "XF86AudioPlay": "Play/Pause", "XF86AudioPrev": "Prev Track",
+}
+
+SECTION_TITLES = {
+    "apps": "apps & launchers",
+    "windows": "windows",
+    "tab groups": "tab groups",
+    "focus": "focus",
+    "scrolling layout": "scrolling layout",
+    "workspaces 1-9": "workspaces",
+    "scratchpad": "scratchpad",
+    "mouse": "mouse",
+    "capture": "capture",
+    "media / brightness": "media & brightness",
+}
+
+BOARD_KEY_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
+    ("board", [
+        ("Tab / Shift+Tab", "cycle pages · dashboard / focus / notes / keys"),
+        ("?", "open this keybind sheet (dashboard & focus)"),
+        ("Ctrl+K", "open this keybind sheet (notes)"),
+        ("t / Ctrl+T", "toggle glass / brutal card theme"),
+        ("Esc", "close · notes: back to dashboard · keys: back"),
+        ("q / Ctrl+Q", "close ryu-board"),
+    ]),
+    ("dashboard", [
+        ("Space", "play / pause"),
+        ("n / p", "next / previous track"),
+        ("← / →", "seek −5s / +5s"),
+        ("w", "refresh weather"),
+    ]),
+    ("focus timers", [
+        ("1 / 2 / 3", "pomodoro / stopwatch / countdown"),
+        ("Space", "start / pause active timer"),
+        ("s", "skip to next phase (pomodoro)"),
+        ("a", "auto-start next phase (pomodoro)"),
+        ("r", "reset active timer"),
+        ("+ / -", "adjust phase length by 1 minute"),
+    ]),
+    ("quick notes", [
+        ("type", "write notes (auto-saves after 2s)"),
+        ("Enter", "new line"),
+        ("←↑↓→ · Home / End", "move cursor"),
+        ("PgUp / PgDn", "jump 10 lines"),
+        ("Backspace / Delete", "delete character"),
+        ("Ctrl+S", "save now"),
+        ("Ctrl+K", "open keybind sheet"),
+    ]),
+    ("keys sheet", [
+        ("↑/↓ or j/k", "scroll one line"),
+        ("PgUp / PgDn", "scroll one page"),
+        ("Home / End", "jump to top / bottom"),
+        ("Esc / q / ?", "back to previous page"),
+    ]),
+    ("ryu-now overlay", [
+        ("Space", "play / pause"),
+        ("n / p", "next / previous track"),
+        ("← / →", "seek −5s / +5s"),
+        ("c", "toggle cava spectrum"),
+        ("q / Esc", "close overlay"),
+    ]),
+    ("ryu-saver", [
+        ("any key / click", "dismiss the idle scene"),
+    ]),
+]
+
+_KEYS_CACHE: dict = {"sig": None, "sections": []}
+
+
+def pretty_binding_key(raw: str) -> str:
+    raw = raw.strip()
+    if raw in HW_KEY_NAMES:
+        return HW_KEY_NAMES[raw]
+    parts = [p.strip() for p in raw.split(" + ")]
+    return " + ".join(KEY_TOKEN_NAMES.get(p, p) for p in parts)
+
+
+def parse_hypr_binds() -> list[tuple[str, list[tuple[str, str]]]]:
+    """Parse every described bind from ~/.config/hypr/binds.lua, grouped by section."""
+    try:
+        sig = BINDS_FILE.stat().st_mtime_ns
+    except OSError:
+        sig = None
+    if sig is not None and _KEYS_CACHE["sig"] == sig and _KEYS_CACHE["sections"]:
+        return _KEYS_CACHE["sections"]
+    try:
+        src = read_text(BINDS_FILE)
+    except OSError:
+        src = ""
+    sections: list[tuple[str, list[tuple[str, str]]]] = []
+    cur: list[tuple[str, str]] | None = None
+    loop = 0
+    for line in src.splitlines():
+        st = line.strip()
+        if st.startswith("for ") and st.endswith("do"):
+            loop += 1
+            continue
+        if loop:
+            if st == "end" and not line.startswith(" "):
+                loop -= 1
+            continue
+        if line.startswith("-- "):
+            m = re.match(r"^-- ([a-z][a-z0-9 /-]*?)(?: \(.*\))?$", line)
+            if m:
+                raw_title = m.group(1).strip()
+                cur = []
+                sections.append((SECTION_TITLES.get(raw_title, raw_title), cur))
+                continue
+            m = re.match(r"^-- keys: (.+?) \| (.+)$", line)
+            if m and cur is not None:
+                cur.append((pretty_binding_key(m.group(1)), m.group(2).strip()))
+            continue
+        m = re.search(r"^\s*hl\.bind\((.+?),.*?-- @ (.+)$", line)
+        if m and cur is not None:
+            expr = m.group(1)
+            quoted = re.findall(r'"([^"]*)"', expr)
+            raw = ("SUPER" + "".join(quoted)) if expr.startswith("mod") else "".join(quoted)
+            if raw:
+                cur.append((pretty_binding_key(raw), m.group(2).strip()))
+    sections = [(title, items) for title, items in sections if items]
+    _KEYS_CACHE["sig"] = sig
+    _KEYS_CACHE["sections"] = sections
+    return sections
+
+
+def load_key_sheet() -> list[tuple[str, list[tuple[str, str]]]]:
+    data: list[tuple[str, list[tuple[str, str]]]] = list(BOARD_KEY_SECTIONS)
+    data.extend(parse_hypr_binds())
+    return data
+
+
+def flow_keys(rows: list[tuple[str, str, str]], start: int, cols: int,
+              area_h: int) -> tuple[list[list[tuple[str, str, str]]], int]:
+    """Flow rows into columns; never strand a section header at the bottom of one."""
+    columns: list[list[tuple[str, str, str]]] = []
+    pos = start
+    total = len(rows)
+    for _ in range(cols):
+        col: list[tuple[str, str, str]] = []
+        while pos < total and len(col) < area_h:
+            row = rows[pos]
+            if row[0] == "sec" and len(col) == area_h - 1 and pos + 1 < total:
+                break
+            col.append(row)
+            pos += 1
+        columns.append(col)
+    return columns, pos
+
+
+def render_keys(f: C.Frame, pal: dict, theme: str, ui: dict) -> None:
+    top = 3
+    bottom = f.h - 1
+    left = 2
+    avail = f.w - 3
+    content_h = bottom - top + 1
+    if content_h < 5 or avail < 20:
+        f.put_plain(top, left, "terminal too small", pal["muted"])
+        return
+    box = card(f, pal, theme, top, left, avail, content_h, "keybinds · all", active=True)
+    if not box:
+        return
+    by, bx, bw, bh = box
+    if bh < 2:
+        return
+    rows: list[tuple[str, str, str]] = []
+    for title, items in load_key_sheet():
+        if not items:
+            continue
+        rows.append(("sec", title, ""))
+        for key, desc in items:
+            rows.append(("key", key, desc))
+    total = len(rows)
+    entries = sum(1 for r in rows if r[0] == "key")
+    sections = sum(1 for r in rows if r[0] == "sec")
+    area_y = by + 1
+    area_h = bh - 1
+    cols = 2 if bw >= 96 else 1
+    gap = 3 if cols == 2 else 0
+    col_w = max(10, (bw - gap * (cols - 1)) // cols)
+    rows_per_page = max(1, cols * area_h)
+    max_scroll = max(0, total - 1)
+    for s in range(max(0, total - rows_per_page), total):
+        _, nxt = flow_keys(rows, s, cols, area_h)
+        if nxt >= total:
+            max_scroll = s
+            break
+    else:
+        max_scroll = 0
+    try:
+        scroll = int(ui.get("keys_scroll", 0))
+    except (TypeError, ValueError):
+        scroll = 0
+    scroll = max(0, min(scroll, max_scroll))
+    columns, shown_end = flow_keys(rows, scroll, cols, area_h)
+    ui["keys_scroll"] = scroll
+    ui["keys_page_rows"] = rows_per_page
+    ui["keys_end"] = max_scroll
+    ui["keys_next"] = shown_end
+    key_rows = [r[1] for col in columns for r in col if r[0] == "key"]
+    kmax = max((C.vis_len(k) for k in key_rows), default=16)
+    key_w = max(10, min(kmax, 24, max(10, int(col_w * 0.48))))
+
+    info = f"all keybinds · {entries} entries · {sections} sections"
+    right = "all fit" if max_scroll == 0 else f"{scroll + 1:>3}–{shown_end:<3} / {total}"
+    info_w = max(0, bw - C.vis_len(right) - 2)
+    info_txt = C.clip_plain(info, info_w)
+    f.put_plain(by, bx, info_txt, pal["muted"], max(1, C.vis_len(info_txt)))
+    if bw >= C.vis_len(info_txt) + C.vis_len(right) + 2:
+        f.put_plain(by, bx + bw - C.vis_len(right), right, pal["accent_dim"])
+
+    for ci in range(cols):
+        cx = bx + ci * (col_w + gap)
+        chunk = columns[ci] if ci < len(columns) else []
+        for ri, (kind, text, desc) in enumerate(chunk):
+            ry = area_y + ri
+            if kind == "sec":
+                if theme == "brutal":
+                    label = f" {text.upper()} "
+                    line = C.paint(label, pal["bg"], pal["accent"], bold=True)
+                    rest = col_w - C.vis_len(label)
+                    if rest > 0:
+                        line += C.paint("━" * rest, pal["fg"], bold=True)
+                else:
+                    label = f"▸ {text}"
+                    line = C.paint(label, pal["accent"], None, bold=True)
+                    rest = col_w - C.vis_len(label) - 1
+                    if rest > 0:
+                        line += C.paint(" " + "─" * rest, pal["overlay"])
+                f.put(ry, cx, C.clip_ansi(line, col_w), col_w)
+            else:
+                kt = C.clip_plain(text, key_w)
+                pad = max(1, key_w - C.vis_len(kt) + 1)
+                dtw = max(0, col_w - C.vis_len(kt) - pad)
+                dt = C.clip_plain(desc, dtw)
+                kcol = pal["fg"] if theme == "brutal" else pal["accent2"]
+                line = (C.paint(kt, kcol, None, bold=True) + " " * pad
+                        + C.paint(dt, pal["fg"]))
+                f.put(ry, cx, C.clip_ansi(line, col_w), col_w)
+
+
 def render(term: C.RawTerminal, pal: dict, ui: dict) -> None:
     w, h = term.size()
-    f = C.Frame(w, h)
+    f = C.Frame(w, h, bg=pal["bg"])
     now_dt = datetime.now()
     mono_now = time.monotonic()
     draw_header(f, pal, ui["theme"], ui["page"], now_dt)
     if ui["page"] == "dashboard":
         render_dashboard(f, pal, ui["theme"], now_dt, ui["meta"], ui["meta_at"], mono_now,
                          ui["notes"], ui["art_cache"])
-        draw_footer(f, pal, "tab pages · t theme · w weather · space play/pause · n/p track · ←/→ seek 5s · q quit")
+        draw_footer(f, pal, ui["theme"], [
+            ("tab", "pages"), ("?", "keys"), ("space", "play/pause"), ("n/p", "track"),
+            ("←/→", "seek 5s"), ("w", "weather"), ("t", "theme"), ("q", "quit"),
+        ])
     elif ui["page"] == "focus":
         render_focus(f, pal, ui["theme"], ui["timers"], time.time())
-        draw_footer(f, pal, "1 pomodoro · 2 stopwatch · 3 countdown · space start/pause · r reset · +/- 1m · tab pages · t theme · q quit")
-    else:
+        draw_footer(f, pal, ui["theme"], [
+            ("space", "start/pause"), ("r", "reset"), ("s", "skip"), ("a", "auto"),
+            ("+/-", "1 min"), ("1/2/3", "timer"), ("?", "keys"), ("tab", "pages"),
+            ("t", "theme"), ("q", "quit"),
+        ])
+    elif ui["page"] == "notes":
         top_line, cur = render_notes(f, pal, ui["theme"], ui["notes"], ui["cur_row"], ui["cur_col"],
                                      ui["top_line"], ui["dirty"], ui["saved_at"])
         ui["top_line"] = top_line
         ui["cur_row"], ui["cur_col"] = cur
-        draw_footer(f, pal, "Ctrl+S save · Tab next page · Esc dashboard · Ctrl+Q quit")
+        draw_footer(f, pal, ui["theme"], [
+            ("ctrl+s", "save"), ("ctrl+k", "keys"), ("tab", "pages"), ("esc", "dashboard"), ("ctrl+q", "quit"),
+        ])
+    else:
+        render_keys(f, pal, ui["theme"], ui)
+        draw_footer(f, pal, ui["theme"], [
+            ("↑/↓", "scroll"), ("pgup/pgdn", "page"), ("home/end", "top/bottom"),
+            ("tab", "pages"), ("?/esc/q", "back"), ("ctrl+q", "quit"),
+        ])
     f.flush(term)
 
 
@@ -1308,6 +1997,8 @@ def note_handle_key(ui: dict, key: str) -> str | None:
         return "prev-page"
     elif key == "ctrl-t":
         return "toggle-theme"
+    elif key == "ctrl-k":
+        return "keys"
     elif key == "pageup":
         ui["cur_row"] = max(0, row - 10)
         ui["cur_col"] = min(col, len(lines[ui["cur_row"]]))
@@ -1336,6 +2027,15 @@ def save_notes_if_dirty(ui: dict) -> None:
 
 # --------------------------------------------------------------------------- main
 
+def switch_page(ui: dict, page: str) -> None:
+    if page not in PAGES:
+        return
+    if page == "keys" and ui["page"] != "keys":
+        ui["keys_back"] = ui["page"]
+        ui["keys_scroll"] = 0
+    ui["page"] = page
+
+
 def main() -> int:
     pal = C.load_palette()
     load_weather_cache()
@@ -1356,6 +2056,11 @@ def main() -> int:
         "meta_at": time.monotonic(),
         "art_cache": {},
         "timers": timers,
+        "keys_scroll": 0,
+        "keys_back": "dashboard",
+        "keys_page_rows": 20,
+        "keys_end": 0,
+        "keys_next": 0,
     }
     stop = {"flag": False}
 
@@ -1375,6 +2080,7 @@ def main() -> int:
 
     try:
         with C.RawTerminal() as term:
+            term.write(C.bg(pal["bg"]) + C.CLEAR)
             while not stop["flag"]:
                 keys: list[str] = []
                 wait = 0.0 if (dirty or first) else 0.02
@@ -1401,11 +2107,14 @@ def main() -> int:
                             ui["saved_at"] = time.time()
                         elif action == "dashboard":
                             save_notes_if_dirty(ui)
-                            ui["page"] = "dashboard"
+                            switch_page(ui, "dashboard")
+                        elif action == "keys":
+                            save_notes_if_dirty(ui)
+                            switch_page(ui, "keys")
                         elif action in ("next-page", "prev-page"):
                             save_notes_if_dirty(ui)
                             idx = PAGES.index(ui["page"])
-                            ui["page"] = PAGES[(idx + (1 if action == "next-page" else -1)) % len(PAGES)]
+                            switch_page(ui, PAGES[(idx + (1 if action == "next-page" else -1)) % len(PAGES)])
                         elif action == "toggle-theme":
                             ui["theme"] = "brutal" if ui["theme"] == "glass" else "glass"
                             save_theme(ui["theme"])
@@ -1413,6 +2122,40 @@ def main() -> int:
                             save_notes_if_dirty(ui)
                             stop["flag"] = True
                             break
+                        continue
+                    if ui["page"] == "keys":
+                        if key in ("ctrl-c", "ctrl-q"):
+                            stop["flag"] = True
+                            save_notes_if_dirty(ui)
+                            break
+                        if key in ("esc", "q", "?"):
+                            switch_page(ui, ui.get("keys_back", "dashboard"))
+                            continue
+                        if key in ("tab", "shift-tab"):
+                            idx = PAGES.index(ui["page"])
+                            switch_page(ui, PAGES[(idx + (1 if key == "tab" else -1)) % len(PAGES)])
+                            continue
+                        if key == "t":
+                            ui["theme"] = "brutal" if ui["theme"] == "glass" else "glass"
+                            save_theme(ui["theme"])
+                            continue
+                        page_rows = max(1, int(ui.get("keys_page_rows", 20)))
+                        scroll = int(ui.get("keys_scroll", 0))
+                        if key in ("up", "k"):
+                            ui["keys_scroll"] = max(0, scroll - 1)
+                        elif key in ("down", "j"):
+                            ui["keys_scroll"] = scroll + 1
+                        elif key == "pageup":
+                            ui["keys_scroll"] = max(0, scroll - page_rows)
+                        elif key == "pagedown":
+                            nxt = int(ui.get("keys_next", scroll))
+                            if nxt <= scroll:
+                                nxt = scroll + 1
+                            ui["keys_scroll"] = min(nxt, int(ui.get("keys_end", 10 ** 9)))
+                        elif key == "home":
+                            ui["keys_scroll"] = 0
+                        elif key == "end":
+                            ui["keys_scroll"] = int(ui.get("keys_end", 10 ** 9))
                         continue
                     if key == "q":
                         stop["flag"] = True
@@ -1424,14 +2167,16 @@ def main() -> int:
                         break
                     if key in ("tab", "shift-tab"):
                         idx = PAGES.index(ui["page"])
-                        ui["page"] = PAGES[(idx + (1 if key == "tab" else -1)) % len(PAGES)]
+                        switch_page(ui, PAGES[(idx + (1 if key == "tab" else -1)) % len(PAGES)])
                         continue
                     if key == "t":
                         ui["theme"] = "brutal" if ui["theme"] == "glass" else "glass"
                         save_theme(ui["theme"])
                         continue
                     if ui["page"] == "dashboard":
-                        if key == "space":
+                        if key == "?":
+                            switch_page(ui, "keys")
+                        elif key == "space":
                             C.player_action("play-pause")
                             last_poll = 0.0
                         elif key == "n":
@@ -1449,11 +2194,19 @@ def main() -> int:
                         elif key == "w":
                             refresh_weather(True)
                     elif ui["page"] == "focus":
-                        if key in ("1", "2", "3"):
+                        if key == "?":
+                            switch_page(ui, "keys")
+                        elif key in ("1", "2", "3"):
                             timers["mode"] = MODES[int(key) - 1]
                             save_timers(timers)
                         elif key == "space":
                             toggle_timer(timers, now_wall)
+                            save_timers(timers)
+                        elif key == "s" and timers["mode"] == "pomodoro":
+                            skip_pomodoro(timers, now_wall)
+                            save_timers(timers)
+                        elif key == "a" and timers["mode"] == "pomodoro":
+                            timers["pomodoro"]["auto"] = not bool(timers["pomodoro"].get("auto"))
                             save_timers(timers)
                         elif key == "r":
                             reset_timer(timers)
@@ -1511,7 +2264,7 @@ def main() -> int:
                 size = term.size()
                 if size != last_size:
                     last_size = size
-                    term.write(C.CLEAR)
+                    term.write(C.bg(pal["bg"]) + C.CLEAR)
                     ui["art_cache"].clear()
                     dirty = True
                 if dirty or mono - last_render >= 0.1:

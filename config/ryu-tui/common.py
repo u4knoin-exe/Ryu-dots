@@ -392,11 +392,31 @@ def progress_bar(frac: float, width: int, filled: str, empty: str, full: str = "
 
 
 class Frame:
-    """Simple cell composer for ANSI truecolor lines (1-based positions)."""
+    """Simple cell composer for ANSI truecolor lines (1-based positions).
 
-    def __init__(self, w: int, h: int):
+    An optional base background plus rectangular background fills let overlays
+    paint an opaque glass backdrop even when the terminal itself is translucent.
+    """
+
+    def __init__(self, w: int, h: int, bg: str | None = None):
         self.w, self.h = w, h
+        self.bg = bg
+        self.cell_bg: list[list[str | None]] | None = None
         self.parts: list[list[tuple[int, str]]] = [[] for _ in range(h)]
+
+    def fill_rect(self, row: int, col: int, w: int, h: int, color: str) -> None:
+        """Paint a background colour rectangle behind subsequent text."""
+        if w <= 0 or h <= 0:
+            return
+        if self.cell_bg is None:
+            self.cell_bg = [[None] * self.w for _ in range(self.h)]
+        r0, r1 = max(1, row), min(self.h, row + h - 1)
+        c0, c1 = max(1, col), min(self.w, col + w - 1)
+        if c0 > c1 or r0 > r1:
+            return
+        span = [color] * (c1 - c0 + 1)
+        for r in range(r0, r1 + 1):
+            self.cell_bg[r - 1][c0 - 1:c1] = span
 
     def put(self, row: int, col: int, text: str, width: int | None = None) -> None:
         if row < 1 or row > self.h or col < 1 or col > self.w or not text:
@@ -419,7 +439,57 @@ class Frame:
         if width > 0:
             self.put(row, col, paint(" " * width, None, color), width)
 
+    def _bg_at(self, row: int, col: int) -> str | None:
+        if self.cell_bg is not None:
+            color = self.cell_bg[row - 1][col - 1]
+            if color:
+                return color
+        return self.bg
+
+    def _bg_gap(self, row: int, start_col: int, length: int) -> str:
+        if length <= 0:
+            return ""
+        if self.bg is None and self.cell_bg is None:
+            return " " * length
+        out: list[str] = []
+        pos = start_col
+        end = start_col + length - 1
+        while pos <= end:
+            color = self._bg_at(row, pos)
+            nxt = pos + 1
+            while nxt <= end and self._bg_at(row, nxt) == color:
+                nxt += 1
+            seg = " " * (nxt - pos)
+            out.append(bg(color) + seg + RESET if color else seg)
+            pos = nxt
+        return "".join(out)
+
+    def _compose_bg_row(self, row: int) -> str:
+        parts = sorted(self.parts[row], key=lambda x: x[0])
+        chunks: list[str] = []
+        cur = 1
+        r = row + 1
+        for col, text in parts:
+            if col < cur:
+                continue
+            if col > cur:
+                chunks.append(self._bg_gap(r, cur, col - cur))
+            wlen = vis_len(text)
+            if wlen <= 0:
+                chunks.append(text)
+                continue
+            color = self._bg_at(r, col)
+            if color:
+                text = bg(color) + text.replace(RESET, RESET + bg(color)) + RESET
+            chunks.append(text)
+            cur = col + wlen
+        if cur <= self.w:
+            chunks.append(self._bg_gap(r, cur, self.w - cur + 1))
+        return "".join(chunks)
+
     def compose(self) -> list[str]:
+        if self.bg is not None or self.cell_bg is not None:
+            return [self._compose_bg_row(row) for row in range(self.h)]
         out: list[str] = []
         for row in range(self.h):
             parts = sorted(self.parts[row], key=lambda x: x[0])
@@ -460,15 +530,18 @@ _BIG_DIGITS = {
 }
 
 
-def big_text(text: str, scale: int = 1, gap: int = 1) -> list[str]:
-    """Return 7 rows of horizontal block text (each dot = scale chars)."""
+def big_text(text: str, scale: int = 1, gap: int = 1, yscale: int = 1) -> list[str]:
+    """Return block text; scale widens cells, yscale repeats rows for taller glyphs."""
+    scale = max(1, int(scale))
+    yscale = max(1, int(yscale))
     gap_s = " " * (scale * gap)
-    rows = [""] * 7
-    for idx, ch in enumerate(text):
-        pat = _BIG_DIGITS.get(ch, _BIG_DIGITS[" "])
-        for r in range(7):
-            line = "".join(("█" * scale) if c == "#" else (" " * scale) for c in pat[r])
-            rows[r] += (gap_s if idx else "") + line
+    rows: list[str] = []
+    for r in range(7):
+        line = ""
+        for idx, ch in enumerate(text):
+            pat = _BIG_DIGITS.get(ch, _BIG_DIGITS[" "])
+            line += (gap_s if idx else "") + "".join(("█" * scale) if c == "#" else (" " * scale) for c in pat[r])
+        rows.extend([line] * yscale)
     return rows
 
 
