@@ -97,7 +97,7 @@ sync_palette_menu() {
   if [ "$scheme" != dark ] && [ "$scheme" != light ]; then
     if command -v rofi >/dev/null 2>&1 && [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
       rows=$'◆  dark · sync palette from current wallpaper\n◇  light · sync palette from current wallpaper\n   cancel'
-      idx="$(printf '%s\n' "$rows" | rofi -dmenu -i -no-custom -format i -p "sync palette" \
+      idx="$(printf '%s\n' "$rows" | LC_ALL=C.UTF-8 rofi -dmenu -i -no-custom -format i -p "sync palette" \
         -mesg "$(basename "$cur")" -theme "$HOME/.config/rofi/ryu.rasi")" || return 0
       case "$idx" in 0) scheme=dark ;; 1) scheme=light ;; *) return 0 ;; esac
     else
@@ -115,7 +115,7 @@ auto_preset_menu() {
     return 0
   fi
   opts=$'5 minutes\n15 minutes\n30 minutes\n1 hour\n2 hours\n4 hours\noff'
-  pick="$(printf '%s\n' "$opts" | rofi -dmenu -i -no-custom -p "wallpaper interval" \
+  pick="$(printf '%s\n' "$opts" | LC_ALL=C.UTF-8 rofi -dmenu -i -no-custom -p "wallpaper interval" \
     -mesg "auto-change: $cur" -theme "$HOME/.config/rofi/ryu.rasi")" || return 0
   case "$pick" in
     "5 minutes")  "$SELF" --auto 5 ;;
@@ -456,7 +456,10 @@ else theme=(-theme "$HOME/.config/rofi/wall-strip.rasi" -theme-str "element-icon
 smode="$(sort_mode)"
 now="${cur##*/}"; now="${now%.*}"
 favlabel="off"; [ "$FAV_ONLY" = 1 ] && favlabel="on"
-idx="$(entries | rofi -dmenu -i -show-icons -format i -p "wallpaper" -selected-row "$curidx" \
+# rofi binds Alt+f to word-forward by default; move it to Ctrl+Right so Alt+f can star wallpapers
+# C.UTF-8 avoids missing-compose-file warnings from rofi on minimal locales
+idx="$(entries | LC_ALL=C.UTF-8 rofi -dmenu -i -show-icons -format i -p "wallpaper" -selected-row "$curidx" \
+  -kb-move-word-forward "Control+Right" \
   -kb-custom-1 "Alt+r" -kb-custom-2 "Alt+s" -kb-custom-3 "Alt+f" -kb-custom-4 "Alt+a" \
   -kb-custom-5 "Alt+c" -kb-custom-6 "Alt+t" \
   -mesg "now ${now:-none} · enter apply · alt+r random · alt+s sort: $smode · alt+f star · alt+a stars only: $favlabel · alt+c palette · alt+t auto · $n wallpapers" \

@@ -40,6 +40,35 @@ out="$(wall --fav --cache)"
 echo "$out" | grep -q 'thumbnails ready (0 images'
 ! grep -q 'thumbnails ready' <<<"$out"
 
+# picker keybindings must not collide with rofi's built-in bindings
+if command -v rofi >/dev/null 2>&1; then
+  python3 - "$ROOT/bin/ryu-wall" <<'PY'
+import re, subprocess, sys
+src = open(sys.argv[1], encoding="utf-8").read()
+custom = re.findall(r'-kb-custom-\d+\s+"([^"]+)"', src)
+assert custom, "no custom keybindings found"
+assert len(custom) == len(set(custom)), f"duplicate custom bindings: {custom}"
+# keybindings ryu-wall explicitly moves to a different key (e.g. word-forward)
+overrides = dict(re.findall(r'-kb-((?!custom-)[a-z0-9-]+)\s+"([^"]*)"', src))
+assert "move-word-forward" in overrides, "Alt+f clashes with rofi word-forward unless moved"
+out = subprocess.run(["rofi", "-list-keybindings"], capture_output=True, text=True).stdout
+default = {}
+for line in out.splitlines():
+    if " - " not in line:
+        continue
+    left, _, keys = line.partition(" - ")
+    name = left.strip()
+    if name.startswith("kb-custom-"):
+        continue  # custom slots are meant to be overridden
+    default[name[3:]] = [k.strip() for k in keys.split(",") if k.strip()]
+active = set()
+for name, keys in default.items():
+    active.update(k.strip() for k in overrides.get(name, ",".join(keys)).split(",") if k.strip())
+clash = [k for k in custom if k in active]
+assert not clash, f"rofi keybindings already bound: {clash}"
+PY
+fi
+
 # slideshow presets / auto state (no display -> status only)
 wall --auto-menu | grep -q '^auto-change: off$'
 wall --auto off | grep -q 'auto-change off'
