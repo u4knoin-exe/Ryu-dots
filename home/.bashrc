@@ -3,6 +3,12 @@
 [[ $- != *i* ]] && return
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac
 
+# command completions for ryu-* (deployed by theme/apply.sh)
+if [ -r "$HOME/.local/share/ryu/completions/ryu.bash" ]; then
+  # shellcheck source=/dev/null
+  . "$HOME/.local/share/ryu/completions/ryu.bash"
+fi
+
 alias ls='ls --color=auto'
 alias ll='ls -lah'
 alias grep='grep --color=auto'

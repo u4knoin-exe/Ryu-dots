@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # ryu-update: pull the latest Ryu-dots, re-render everything, check health.
 # Your active palette, personal wallpapers and avatar are kept out of the way during the pull.
+case "${1:-}" in
+  -h|--help|help)
+    awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
+    exit 0 ;;
+esac
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 cd "$REPO" || exit 1
 if ! git rev-parse --git-dir >/dev/null 2>&1; then

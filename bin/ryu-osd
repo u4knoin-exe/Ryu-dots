@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 # ryu-osd <vol|mic|bright> <up|down|mute>: change the value and show a square popup (via dunst).
+case "${1:-}" in
+  -h|--help|help)
+    awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
+    exit 0 ;;
+esac
 tag="string:x-dunst-stack-tag:ryu-osd"
 show() { notify-send -h "$tag" -h "int:value:$2" "$1" "$3"; }
 

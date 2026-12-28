@@ -3,14 +3,17 @@
 #   ryu-doctor           human-readable health check
 #   ryu-doctor --fix     repair what is safe to auto-fix, then re-check
 #   ryu-doctor --json    machine-readable JSON report (sections, status, summary)
+#   ryu-doctor --summary compact report: counts plus problems and warnings only
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 FIX=0
 JSON=0
-usage() { echo "usage: ryu-doctor [--fix] [--json]"; }
+SUMMARY=0
+usage() { echo "usage: ryu-doctor [--fix] [--json] [--summary]"; }
 for arg in "$@"; do
   case "$arg" in
     --fix) FIX=1 ;;
     --json) JSON=1 ;;
+    --summary) SUMMARY=1 ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -21,14 +24,14 @@ trap 'rm -f "$RESULTS"' EXIT
 report() { # level message
   local lvl="$1"; shift
   printf '%s\t%s\t%s\n' "$SECTION" "$lvl" "$*" >> "$RESULTS"
-  [ "$JSON" = 1 ] && return 0
+  [ "$JSON" = 1 ] || [ "$SUMMARY" = 1 ] && return 0
   case "$lvl" in
     ok)   printf '  \033[32m✔\033[0m %s\n' "$*" ;;
     fail) printf '  \033[31m✘\033[0m %s\n' "$*" ;;
     warn) printf '  \033[33m!\033[0m %s\n' "$*" ;;
   esac
 }
-section() { SECTION="$1"; [ "$JSON" = 1 ] || echo "$1"; }
+section() { SECTION="$1"; [ "$JSON" = 1 ] || [ "$SUMMARY" = 1 ] || echo "$1"; }
 ok()   { report ok "$*"; }
 fail() { bad=$((bad+1)); report fail "$*"; }
 meh()  { warn=$((warn+1)); report warn "$*"; }
@@ -41,6 +44,19 @@ bar_style_files_ok() {
     pulse)   cfg="config-pulse.jsonc"; css="style-pulse.css" ;;
   esac
   [ -f "$HOME/.config/waybar/$cfg" ] && [ -f "$HOME/.config/waybar/$css" ]
+}
+
+# Start a detached background daemon and wait until it shows up in the process table.
+# setsid detaches it from this doctor run, so it survives the re-check and exec below.
+start_bg() {
+  local p="$1"
+  command -v "$p" >/dev/null 2>&1 || return 1
+  (setsid "$p" >/dev/null 2>&1 &)
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    pgrep -x "$p" >/dev/null 2>&1 && return 0
+    sleep 0.1
+  done
+  return 1
 }
 
 # Safe, idempotent repairs for --fix (re-run the checks afterwards).
@@ -68,8 +84,11 @@ fix_all() {
     fi
     for p in dunst hypridle hyprsunset; do
       if ! pgrep -x "$p" >/dev/null; then
-        (setsid "$p" >/dev/null 2>&1 &)
-        echo "  started $p"; did=1
+        if start_bg "$p"; then
+          echo "  started $p"; did=1
+        else
+          echo "  could not start $p (check: $p -v)"
+        fi
       fi
     done
     if ! pgrep -f hyprpolkitagent >/dev/null; then
@@ -123,7 +142,7 @@ if command -v Hyprland >/dev/null 2>&1; then
 fi
 if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
   e="$(hyprctl configerrors 2>/dev/null)"
-  if [ -z "$e" ]; then ok "no config errors"; else fail "config errors: $(printf '%s' "$e" | tr '\n' ';' | sed 's/;*$//')"; [ "$JSON" = 1 ] || printf '%s\n' "$e" | sed 's/^/      /'; fi
+  if [ -z "$e" ]; then ok "no config errors"; else fail "config errors: $(printf '%s' "$e" | tr '\n' ';' | sed 's/;*$//')"; [ "$JSON" = 1 ] || [ "$SUMMARY" = 1 ] || printf '%s\n' "$e" | sed 's/^/      /'; fi
 else
   meh "not inside a Hyprland session: skipped live checks"
 fi
@@ -410,6 +429,59 @@ else
   ok "wallpaper state: ${cur##*/} ($wc available)"
 fi
 
+section "cache"
+wcache="$HOME/.cache/ryu/board/weather.json"
+if [ -f "$wcache" ]; then
+  if [ -n "$(find "$wcache" -mtime +7 2>/dev/null)" ]; then
+    meh "weather cache is stale (>7 days old; run ryu-weather --refresh)"
+  else
+    ok "weather cache fresh"
+  fi
+else
+  ok "weather cache not created yet"
+fi
+stale_tmp="$(find "$HOME/.cache/ryu/board" -maxdepth 1 -name '*.tmp' -mtime +1 2>/dev/null | wc -l)"
+if [ "${stale_tmp:-0}" -gt 0 ]; then
+  meh "${stale_tmp} stale board temp file(s) in ~/.cache/ryu/board"
+fi
+thumb_root="$HOME/.cache/ryu-wall"
+if [ -d "$thumb_root/thumbs-v2" ] || [ -d "$thumb_root/meta-v2" ]; then
+  thumb_kb="$(du -sk "$thumb_root" 2>/dev/null | awk '{print $1}')"; thumb_kb="${thumb_kb:-0}"
+  thumb_limit_mb="${RYU_DOCTOR_THUMB_MB:-512}"
+  case "$thumb_limit_mb" in ''|*[!0-9]*) thumb_limit_mb=512 ;; esac
+  declare -A wall_keys=()
+  while IFS= read -r wf; do
+    [ -n "$wf" ] || continue
+    wk="${wf//[^A-Za-z0-9._-]/_}"
+    [ "${#wk}" -gt 170 ] && wk="${wk:0:120}_${wk: -49}"
+    wall_keys["$wk"]=1
+  done < <(find "$HOME/Pictures/Wallpapers" -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.gif' -o -iname '*.mp4' -o -iname '*.webm' -o -iname '*.mkv' \) 2>/dev/null)
+  orphan_thumbs=0
+  for tf in "$thumb_root"/thumbs-v2/*.png; do
+    [ -f "$tf" ] || continue
+    tb="$(basename "$tf" .png)"
+    [ -n "${wall_keys[$tb]+x}" ] || orphan_thumbs=$((orphan_thumbs + 1))
+  done
+  orphan_meta=0
+  for mf in "$thumb_root"/meta-v2/*.env; do
+    [ -f "$mf" ] || continue
+    mb="$(basename "$mf" .env)"
+    [ -n "${wall_keys[$mb]+x}" ] || orphan_meta=$((orphan_meta + 1))
+  done
+  orphan=$((orphan_thumbs + orphan_meta))
+  if [ "$thumb_kb" -gt $((thumb_limit_mb * 1024)) ]; then
+    meh "wallpaper thumbnail cache is large ($((thumb_kb / 1024)) MB; limit ${thumb_limit_mb} MB) in ~/.cache/ryu-wall"
+  fi
+  if [ "$orphan" -gt 0 ]; then
+    meh "$orphan orphaned wallpaper cache entries (${orphan_thumbs} thumbs, ${orphan_meta} meta); clear with: rm -f ~/.cache/ryu-wall/{thumbs-v2,meta-v2}/*"
+  fi
+  if [ "$thumb_kb" -le $((thumb_limit_mb * 1024)) ] && [ "$orphan" -eq 0 ]; then
+    ok "wallpaper thumbnail cache clean ($((thumb_kb / 1024)) MB)"
+  fi
+else
+  ok "wallpaper thumbnail cache not built yet"
+fi
+
 section "files"
 case ":$PATH:" in *":$HOME/.local/bin:"*) ok "local bin dir is on PATH" ;; *) fail "local bin dir is not on PATH (add it in .bashrc)" ;; esac
 unlinked=()
@@ -444,8 +516,9 @@ else
 fi
 
 if [ "$FIX" = 1 ] && { [ "$bad" -gt 0 ] || [ "$warn" -gt 0 ]; }; then
-  [ "$JSON" = 1 ] || { echo; echo "fixing"; }
   if [ "$JSON" = 1 ]; then fix_all >&2; exec "$0" --json; fi
+  if [ "$SUMMARY" = 1 ]; then echo "fixing" >&2; fix_all >&2; exec "$0" --summary; fi
+  [ "$JSON" = 1 ] || { echo; echo "fixing"; }
   fix_all
   echo
   exec "$0"
@@ -477,6 +550,11 @@ print(json.dumps({
     "results": results,
 }, ensure_ascii=False, indent=2))
 PY
+  exit $((bad > 0))
+fi
+if [ "$SUMMARY" = 1 ]; then
+  if [ "$bad" -eq 0 ]; then printf 'healthy'; [ "$warn" -gt 0 ] && printf ' (%s warning(s))' "$warn"; echo; else echo "$bad problem(s), $warn warning(s)"; fi
+  awk -F'\t' '$2 != "ok" { printf "  [%s] %s: %s\n", $2, $1, $3 }' "$RESULTS"
   exit $((bad > 0))
 fi
 echo

@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 # ryu-power: square rofi power menu (Super+Shift+Q)
+case "${1:-}" in
+  -h|--help|help)
+    awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
+    exit 0 ;;
+esac
 THEME="$HOME/.config/rofi/power.rasi"
 menu() { rofi -dmenu -i -no-custom -theme "$THEME" -p "$1"; }
 

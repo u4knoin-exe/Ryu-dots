@@ -29,8 +29,8 @@ CURSOR_SHOW = ESC + "[?25h"
 CLEAR = ESC + "[2J" + ESC + "[H"
 SYNC_ON = ESC + "[?2026h"
 SYNC_OFF = ESC + "[?2026l"
-MOUSE_ON = ESC + "[?1000h" + ESC + "[?1003h"
-MOUSE_OFF = ESC + "[?1003l" + ESC + "[?1000l"
+MOUSE_ON = ESC + "[?1000h" + ESC + "[?1006h"
+MOUSE_OFF = ESC + "[?1006l" + ESC + "[?1000l"
 
 REPO = Path(__file__).resolve().parents[2]
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -301,17 +301,36 @@ class RawTerminal:
             nxt = b[1]
             if nxt == ord("["):
                 # CSI: parameters/intermediates ending in 0x40..0x7e
+                if b[:3] == b"\x1b[M":
+                    if len(b) < 6:
+                        return None
+                    raw = b[3:6]
+                    del self._buf[:6]
+                    code, mx, my = raw[0] - 32, raw[1] - 32, raw[2] - 32
+                    if code & 64:
+                        return ("mouse:scroll-up" if (code & 1) == 0 else "mouse:scroll-down") + f":{mx}:{my}"
+                    button = code & 3
+                    if button == 3:
+                        return "mouse"
+                    name = {0: "left", 1: "middle", 2: "right"}.get(button, "mouse")
+                    return f"mouse:{name}:{mx}:{my}"
                 for i in range(2, len(b)):
                     if 0x40 <= b[i] <= 0x7E:
                         seq = b[: i + 1].decode("ascii", "ignore")
                         del self._buf[: i + 1]
                         if seq.startswith("\x1b[<"):
-                            return "mouse"
-                        if seq.startswith("\x1b[M"):
-                            if len(b) < i + 4:
-                                return None
-                            del self._buf[: i + 4]
-                            return "mouse"
+                            final = seq[-1]
+                            try:
+                                code, mx, my = (int(v) for v in seq[3:-1].split(";")[:3])
+                            except (ValueError, IndexError):
+                                return "mouse"
+                            if final == "m" or (code & 32):
+                                return "mouse"
+                            if code & 64:
+                                return ("mouse:scroll-up" if (code & 1) == 0 else "mouse:scroll-down") + f":{mx}:{my}"
+                            button = code & 3
+                            name = {0: "left", 1: "middle", 2: "right"}.get(button, "mouse")
+                            return f"mouse:{name}:{mx}:{my}"
                         final = seq[-1]
                         if seq == "\x1b[A":
                             return "up"

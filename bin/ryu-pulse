@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # ryu-pulse: live CPU sparkline + memory readout for the Pulse bar style.
 # Streams one JSON line per second; click opens btop, right-click opens the control center.
+case "${1:-}" in
+  -h|--help|help)
+    awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
+    exit 0 ;;
+esac
 set -u
 HYPR_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
 REPO="$(cd "$(dirname "$(readlink -f "$HYPR_CONFIG/animations.lua" 2>/dev/null)")/../.." 2>/dev/null && pwd)" || REPO=""

@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # ryu-now [toggle|on|off|status]: glass now-playing overlay (album art, lyrics, cava).
 # Super + Alt + M toggles it.
+case "${1:-}" in
+  -h|--help|help)
+    awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
+    exit 0 ;;
+esac
 set -u
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 PIDF="${XDG_RUNTIME_DIR:-/tmp}/ryu-now.pid"

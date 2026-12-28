@@ -8,7 +8,7 @@ jobs:
       - name: install tools
         run: sudo apt-get update && sudo apt-get install -y shellcheck lua5.4
       - name: shellcheck
-        run: shellcheck -x -S warning install.sh theme/apply.sh theme/check.sh bin/* home/.bashrc
+        run: shellcheck -x -S warning install.sh theme/apply.sh theme/check.sh bin/* home/.bashrc tests/*.sh completions/ryu.bash
       - name: lua syntax
         run: |
           find config -name '*.lua' -o -name '*.lua.tpl' | while read -r f; do
@@ -30,6 +30,8 @@ jobs:
           bash tests/test_wall.sh
           bash tests/test_doctor.sh
           bash tests/test_bar_extras.sh
+          bash tests/test_cli_help.sh
+          bash tests/test_theme_contrast.sh
   installer-dry-run:
     runs-on: ubuntu-latest
     strategy:

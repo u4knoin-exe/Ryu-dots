@@ -54,5 +54,5 @@ element selected.normal {
   border-color: @accent;
 }
 element-icon { size: 230px; horizontal-align: 0.5; }
-element-text { horizontal-align: 0.5; text-color: @muted; }
+element-text { horizontal-align: 0.5; text-color: #{{fg}}cc; }
 element selected.normal element-text { text-color: @fg; }

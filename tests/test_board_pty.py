@@ -319,6 +319,54 @@ class BoardPtyTests(unittest.TestCase):
             b.close()
             shutil.rmtree(home, ignore_errors=True)
 
+    def test_pty_palette_task_picker_help_history_and_note_mouse(self):
+        home = seed_home()
+        notes_dir = home / ".local/share/ryu"
+        notes_dir.mkdir(parents=True)
+        notes_file = notes_dir / "board-notes.txt"
+        notes_file.write_text("- [ ] write docs\n- [ ] write tests\nplain line\n", encoding="utf-8")
+        b = Board(home)
+        try:
+            b.pump(2.2)
+            b.send("\t", 0.7)  # dashboard -> focus
+            out = b.send(":", 0.7)
+            check = lambda label, cond: self.assertTrue(cond, label)
+            check("palette opens with action list", "command palette" in out.lower() and "focus 25" in out)
+            b.send("foc", 0.4)
+            out = b.send("\t", 0.5)
+            check("tab completes fuzzy suggestion", "focus" in out.lower())
+            b.send("\x15", 0.4)  # ctrl-u clears palette
+            b.send(":help", 0.4)
+            out = b.send("\r", 0.8)
+            check(":help shows palette help toast", "palette:" in out and "countdown" in out)
+            hist = notes_dir / "board-palette-history.txt"
+            check("palette history recorded", hist.exists() and ":help" in hist.read_text())
+
+            b.send(":", 0.5)
+            b.send("focus write", 0.6)
+            out = b.send("\r", 0.8)
+            check(":focus opens task picker for ambiguous tasks", "pick task" in out.lower() and "write docs" in out)
+            b.send("\x1b[B", 0.5)  # down -> second match
+            b.send("\r", 0.8)
+            p = timers(home)["pomodoro"]
+            check("picker enter starts focus on selected task",
+                  p["running"] is True and p["task"] == "write tests")
+
+            b.send("\t", 0.7)  # focus -> notes
+            out = b.send("\x1b[<2;12;6M", 0.8)  # right click first editor line
+            check("right-click toggles checklist line", "checklist toggled" in out.lower())
+            b.send("\x13", 0.7)  # ctrl+s
+            check("right-click change saved", "- [x] write docs" in notes_file.read_text())
+            b.send("\x04", 0.6)  # ctrl-d toggles the next line back/on
+            b.send("\x1b[B", 0.4)
+            b.send("\x04", 0.6)
+            b.send("\x13", 0.7)
+            check("ctrl-d toggles checklist line", "- [x] write tests" in notes_file.read_text())
+            check("alive after mouse/keys", b.alive())
+        finally:
+            b.close()
+            shutil.rmtree(home, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

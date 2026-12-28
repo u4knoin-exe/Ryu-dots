@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
-# Super+N: force warm screen on/off. The 21:00 / 07:00 schedule still applies by itself.
+# nightlight: force warm screen on/off (Super+N). The 21:00 / 07:00 schedule still applies by itself.
+case "${1:-}" in
+  -h|--help|help)
+    awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
+    exit 0 ;;
+esac
 state="${XDG_RUNTIME_DIR:-/tmp}/nightlight-on"
 if [ -f "$state" ]; then
   rm -f "$state"

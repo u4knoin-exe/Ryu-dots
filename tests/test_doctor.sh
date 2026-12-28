@@ -107,6 +107,51 @@ doctor > "$T/out.json"
 check_out "$T/out.json" 'assert has(bad, "template check failed: unknown key {{nope}} in config/x.tpl", "config")'
 printf '#!/usr/bin/env bash\nexit 0\n' > "$T/repo/theme/check.sh"
 
+# cache section: stale weather cache, stale temp files, orphaned/large thumbnail cache
+mkdir -p "$T/home/.cache/ryu/board" "$T/home/.cache/ryu-wall/thumbs-v2" "$T/home/.cache/ryu-wall/meta-v2"
+printf '{"at": 1, "data": {}}\n' > "$T/home/.cache/ryu/board/weather.json"
+touch -d '8 days ago' "$T/home/.cache/ryu/board/weather.json"
+: > "$T/home/.cache/ryu/board/timers.tmp"
+touch -d '2 days ago' "$T/home/.cache/ryu/board/timers.tmp"
+printf 'png\n' > "$T/home/.cache/ryu-wall/thumbs-v2/orphan.png"
+printf 'x\n' > "$T/home/.cache/ryu-wall/meta-v2/orphan.env"
+wallf="$T/home/Pictures/Wallpapers/w.png"
+wallkey="${wallf//[^A-Za-z0-9._-]/_}"
+printf 'png\n' > "$T/home/.cache/ryu-wall/thumbs-v2/$wallkey.png"
+doctor > "$T/out.json"
+check_out "$T/out.json" '
+assert has(warn, "weather cache is stale", "cache")
+assert has(warn, "1 stale board temp file", "cache")
+assert has(warn, "2 orphaned wallpaper cache entries (1 thumbs, 1 meta)", "cache")
+assert not has(bad, "weather cache", "cache")
+'
+# fresh weather cache + clean thumbs are ok
+rm -f "$T/home/.cache/ryu-wall/thumbs-v2/orphan.png" "$T/home/.cache/ryu-wall/meta-v2/orphan.env"
+rm -f "$T/home/.cache/ryu/board/timers.tmp"
+touch "$T/home/.cache/ryu/board/weather.json"
+doctor > "$T/out.json"
+check_out "$T/out.json" 'assert has(ok, "weather cache fresh", "cache"); assert has(ok, "wallpaper thumbnail cache clean", "cache")'
+# oversized thumbnail cache against a tiny limit
+RYU_DOCTOR_THUMB_MB=0 doctor > "$T/out.json"
+check_out "$T/out.json" 'assert has(warn, "wallpaper thumbnail cache is large", "cache")'
+rm -rf "$T/home/.cache/ryu-wall/thumbs-v2" "$T/home/.cache/ryu-wall/meta-v2" "$T/home/.cache/ryu/board/weather.json"
+
+# --summary prints compact counts + only problems/warnings, with exit status
+RYU_DOCTOR_THUMB_MB=0 HOME="$T/home" PATH="$T/home/.local/bin:$PATH" env -u HYPRLAND_INSTANCE_SIGNATURE \
+  "$T/repo/bin/ryu-doctor" --summary > "$T/sum.txt" 2>/dev/null || true
+grep -q '^healthy' "$T/sum.txt"
+grep -q '\[warn\]' "$T/sum.txt"
+! grep -q '\[ok\]' "$T/sum.txt"
+! grep -q '✔' "$T/sum.txt"
+! grep -q '^files$' "$T/sum.txt"
+cp "$T/repo/theme/palette.env" "$T/pal.bak"
+sed -i '/^accent=/d' "$T/repo/theme/palette.env"
+! HOME="$T/home" PATH="$T/home/.local/bin:$PATH" env -u HYPRLAND_INSTANCE_SIGNATURE \
+  "$T/repo/bin/ryu-doctor" --summary > "$T/sum2.txt" 2>/dev/null
+grep -q ' problem(s), .* warning(s)' "$T/sum2.txt"
+grep -q '\[fail\].*palette.env missing keys' "$T/sum2.txt"
+cp "$T/pal.bak" "$T/repo/theme/palette.env"
+
 # missing and stale wallpaper state
 rm -f "$T/home/.cache/ryu-wall/current"
 doctor > "$T/out.json"

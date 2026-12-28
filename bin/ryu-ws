@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
 # ryu-ws <n>: JSON for Waybar's workspace button n (class: active / occupied / empty).
 # Pure bash builtins: no process is spawned, so nine buttons refresh instantly on every workspace change.
+# On multi-monitor setups Waybar runs one bar per output and sets WAYBAR_OUTPUT_NAME;
+# ryu-ws-events records active.<output>= so each bar highlights its own monitor's workspace.
 n="${1:?usage: ryu-ws <n>}"
+case "$n" in -h|--help) echo "usage: ryu-ws <1-9>"; exit 0 ;; esac
 STATE="${XDG_RUNTIME_DIR:-/tmp}/ryu-ws.state"
-active=1; occupied=""
+active=1; occupied=""; out="${WAYBAR_OUTPUT_NAME:-}"; out_active=""
 if [ -f "$STATE" ]; then
   while IFS='=' read -r k v; do
-    case "$k" in active) active="$v" ;; occupied) occupied="$v" ;; esac
+    case "$k" in
+      active) active="$v" ;;
+      occupied) occupied="$v" ;;
+      "active.$out") [ -n "$out" ] && out_active="$v" ;;
+    esac
   done < "$STATE"
 fi
+[ -n "$out_active" ] && active="$out_active"
 class="empty"
 [[ " $occupied " == *" $n "* ]] && class="occupied"
 [ "$n" = "$active" ] && class="active"

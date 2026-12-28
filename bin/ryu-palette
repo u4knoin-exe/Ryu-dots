@@ -3,6 +3,11 @@
 #   ryu-palette <image> [dark|light]    prints a complete palette.env to stdout
 # The hue comes from the wallpaper's most vivid color; surfaces, text and semantic
 # colors are generated around it, so the result stays readable in both schemes.
+case "${1:-}" in
+  -h|--help|help)
+    awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
+    exit 0 ;;
+esac
 set -euo pipefail
 usage() { echo "usage: ryu-palette <image> [dark|light]" >&2; exit 2; }
 [ $# -ge 1 ] || usage

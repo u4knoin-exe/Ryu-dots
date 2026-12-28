@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 # ryu-center: control center. One menu with live state; pick an item to toggle or open it.
+case "${1:-}" in
+  -h|--help|help)
+    awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
+    exit 0 ;;
+esac
 BIN="$HOME/.local/bin"
 
 HYPR="$(dirname "$(readlink -f "$HOME/.config/hypr/animations.lua")")"
@@ -15,7 +20,7 @@ row() {
   local col="$muted" label
   case "$3" in
     off|no|false|none) ;;
-    on|true|auto|always|full|minimal|pulse|snappy|smooth|dwindle|scrolling|yes|"$accent"|crt|grain|bloom|paper|clock|album|cava|matrix|countdown|palette-show|on*) col="$accent" ;;
+    on|true|auto|always|full|minimal|pulse|snappy|smooth|dwindle|scrolling|yes|work|focus|night|"$accent"|crt|grain|bloom|paper|clock|album|cava|matrix|countdown|palette-show|on*) col="$accent" ;;
   esac
   label="$(printf '%-15s' "$(esc "$2")")"; label="${label// /$nbsp}"
   printf '<span foreground="#%s">%s</span> %s<b><span foreground="#%s">%s</span></b>%s <span foreground="#%s">%s</span>' \
@@ -44,11 +49,17 @@ shader_state="$("$BIN/ryu-shader" status 2>/dev/null)"; shader_state="${shader_s
 board_state="$("$BIN/ryu-board" status 2>/dev/null)"; board_state="${board_state:-off}"
 now_state="$("$BIN/ryu-now" status 2>/dev/null)"; now_state="${now_state:-off}"
 saver_state="$("$BIN/ryu-saver" current 2>/dev/null)"; saver_state="${saver_state:-off}"
+profile_state="$("$BIN/ryu-profile" current 2>/dev/null)"; profile_state="${profile_state:-unset}"
 sched_state="off"
 if [ -r "$HOME/.config/ryu/schedule.conf" ] && grep -q '^enabled=1$' "$HOME/.config/ryu/schedule.conf" 2>/dev/null; then
   sched_day="$(sed -n 's/^day_palette=//p' "$HOME/.config/ryu/schedule.conf" 2>/dev/null | head -1)"
   sched_night="$(sed -n 's/^night_palette=//p' "$HOME/.config/ryu/schedule.conf" 2>/dev/null | head -1)"
+  sched_dprof="$(sed -n 's/^day_profile=//p' "$HOME/.config/ryu/schedule.conf" 2>/dev/null | head -1)"
+  sched_nprof="$(sed -n 's/^night_profile=//p' "$HOME/.config/ryu/schedule.conf" 2>/dev/null | head -1)"
   sched_state="${sched_day:-light} → ${sched_night:-amoled}"
+  if [ -n "$sched_dprof$sched_nprof" ]; then
+    sched_state+=" · ${sched_dprof:-—}/${sched_nprof:-—}"
+  fi
 fi
 
 items="$(row "󰖩" "Wi-Fi" "${ssid:-off}")"$'\n'
@@ -68,7 +79,7 @@ items+="$(row "󰘚" "Screen shader" "${shader_state}")"$'\n'
 items+="$(row "󰄾" "Boot splash" "preview")"$'\n'
 items+="$(row "󰏘" "Theme" "${theme:-?}")"$'\n'
 items+="$(row "󰃰" "Palette schedule" "$sched_state")"$'\n'
-items+="$(row "󰓅" "Profile" "menu")"$'\n'
+items+="$(row "󰓅" "Profile" "$profile_state")"$'\n'
 items+="$(row "󰈟" "Wallpaper" "picker")"$'\n'
 items+="$(row "󰙨" "Record screen" "region")"$'\n'
 items+="$(row "󰐥" "Power" "menu")"

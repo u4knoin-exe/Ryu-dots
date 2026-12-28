@@ -10,6 +10,11 @@
 #   ryu-bar style menu  pick a bar style with rofi
 #   ryu-bar start|restart|reload  control the Waybar process (style-aware)
 #   ryu-bar status      print the tracked state
+case "${1:-}" in
+  -h|--help|help)
+    awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
+    exit 0 ;;
+esac
 set -u
 STATE="${XDG_RUNTIME_DIR:-/tmp}/ryu-bar.state"
 LOCK="${STATE}.lock"

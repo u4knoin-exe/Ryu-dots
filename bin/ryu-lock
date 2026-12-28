@@ -2,6 +2,11 @@
 # ryu-lock: lock the screen with the backend you chose (Super+L, idle, power menu).
 #   hyprlock (default) or qylock (Quickshell themes, see: ryu-qylock). Switch: ryu-qylock backend hyprlock|qylock
 # If the qylock lockscreen cannot start, hyprlock takes over, so the screen is never left unlocked or stuck.
+case "${1:-}" in
+  -h|--help|help)
+    awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
+    exit 0 ;;
+esac
 cfg="${XDG_CONFIG_HOME:-$HOME/.config}/ryu/lock"
 backend=hyprlock; [ -f "$cfg" ] && backend="$(<"$cfg")"
 QL="${XDG_DATA_HOME:-$HOME/.local/share}/quickshell-lockscreen/lock.sh"

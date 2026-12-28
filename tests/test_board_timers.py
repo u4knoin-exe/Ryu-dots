@@ -113,6 +113,81 @@ class PomodoroTests(unittest.TestCase):
         self.assertEqual(B.setting_value_text(self.t, "work"), "1 min")
         self.assertEqual(B.setting_value_text(self.t, "long_every"), "6 sessions")
 
+    def test_task_aware_break_message_and_start_break(self):
+        pom = self.t["pomodoro"]
+        pom["task"] = "write docs"
+        pom["running"] = True
+        pom["deadline"] = 100.0
+        done = B.tick_timers(self.t, 100.0, self.stats)
+        self.assertIn("write docs", done[0])
+        self.assertIn("break time", done[0])
+        pom["task"] = "fix bug"
+        pom["cycle"] = 3
+        pom["phase"] = "work"
+        pom["running"] = True
+        pom["deadline"] = 200.0
+        done = B.tick_timers(self.t, 200.0, self.stats)
+        self.assertIn("long break", done[0])
+        self.assertIn("fix bug", done[0])
+        # start a fresh work phase to test start_break on a paused break
+        pom["phase"] = "break"
+        pom["running"] = False
+        pom["remaining"] = 180.0
+        pom["deadline"] = None
+        self.assertTrue(B.start_break(self.t, 500.0))
+        self.assertEqual(self.t["mode"], "pomodoro")
+        self.assertTrue(pom["running"])
+        self.assertEqual(pom["deadline"], 680.0)
+        self.assertTrue(B.start_break(self.t, 600.0))  # already running
+        self.assertEqual(pom["deadline"], 680.0)
+        pom["phase"] = "work"
+        pom["running"] = False
+        self.assertFalse(B.start_break(self.t, 700.0))
+        self.assertFalse(pom["running"])
+
+    def test_start_break_cli_uses_pending_break(self):
+        import json
+        import subprocess
+        home = Path(tempfile.mkdtemp(prefix="ryu-board-break-"))
+        try:
+            state = home / ".cache/ryu/board"
+            state.mkdir(parents=True)
+            (home / ".run").mkdir()
+            t = B.default_timers()
+            t["mode"] = "pomodoro"
+            pom = t["pomodoro"]
+            pom["phase"] = "break"
+            pom["running"] = False
+            pom["remaining"] = 240.0
+            pom["deadline"] = None
+            (state / "timers.json").write_text(json.dumps(t), encoding="utf-8")
+            env = dict(os.environ)
+            env.update({
+                "HOME": str(home), "RYU_BOARD_NO_SYSTEM": "1",
+                "XDG_RUNTIME_DIR": str(home / ".run"),
+                "PYTHONDONTWRITEBYTECODE": "1",
+            })
+            for k in ("XDG_CONFIG_HOME", "XDG_DATA_HOME"):
+                env.pop(k, None)
+            r = subprocess.run([sys.executable, str(ROOT / "config/ryu-tui/board.py"), "--start-break"],
+                               env=env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            saved = json.loads((state / "timers.json").read_text(encoding="utf-8"))
+            self.assertTrue(saved["pomodoro"]["running"])
+            self.assertEqual(saved["pomodoro"]["remaining"], 240.0)
+            self.assertIsNotNone(saved["pomodoro"]["deadline"])
+            # no pending break -> exit 1 and leave timer paused
+            saved["pomodoro"]["phase"] = "work"
+            saved["pomodoro"]["running"] = False
+            (state / "timers.json").write_text(json.dumps(saved), encoding="utf-8")
+            r2 = subprocess.run([sys.executable, str(ROOT / "config/ryu-tui/board.py"), "--start-break"],
+                                env=env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(r2.returncode, 1)
+            self.assertFalse(json.loads((state / "timers.json").read_text(encoding="utf-8"))["pomodoro"]["running"])
+        finally:
+            import shutil
+            shutil.rmtree(home, ignore_errors=True)
+
     def test_settings_preserve_elapsed_when_phase_active(self):
         pom = self.t["pomodoro"]
         pom["remaining"] = 600.0
@@ -180,7 +255,8 @@ class WeatherTests(unittest.TestCase):
             "temp_C": "12", "FeelsLikeC": "10", "humidity": "77",
             "windspeedKmph": "14", "weatherDesc": [{"value": "Partly cloudy"}],
         }],
-        "nearest_area": [{"areaName": [{"value": "Vienna"}], "country": [{"value": "Austria"}]}],
+        "nearest_area": [{"areaName": [{"value": "Vienna"}], "country": [{"value": "Austria"}],
+                          "latitude": [{"value": "48.208"}], "longitude": [{"value": "16.372"}]}],
         "weather": [
             {"date": "2026-12-28", "maxtempC": "13", "mintempC": "4",
              "hourly": [{"weatherDesc": [{"value": "Cloudy"}]}]},
@@ -201,6 +277,11 @@ class WeatherTests(unittest.TestCase):
         self.assertEqual(data["forecast"][0]["wd"], "Mon")
         self.assertEqual(data["forecast"][1]["max"], "9")
         self.assertEqual(data["forecast"][2]["desc"], "Sunny")
+        self.assertEqual(data["lat"], "48.208")
+        self.assertEqual(data["lon"], "16.372")
+        missing = B.parse_weather({"current_condition": [{}], "nearest_area": [{}]}, "Graz")
+        self.assertEqual(missing["city"], "Graz")
+        self.assertEqual((missing["lat"], missing["lon"]), ("", ""))
         pal = {k: "888888" for k in ("accent", "accent2", "accent_dim", "muted", "fg", "bg", "green", "yellow", "overlay")}
         line = B.weather_forecast_line(data, pal, 80)
         plain = B.C.strip_ansi(line)

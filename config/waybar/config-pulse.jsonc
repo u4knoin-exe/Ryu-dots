@@ -105,16 +105,18 @@
     "return-type": "json",
     "format": "{}",
     "interval": 900,
+    "signal": 10,
     "tooltip": true,
     "on-click": "~/.local/bin/ryu-board",
-    "on-click-right": "~/.local/bin/ryu-center"
+    "on-click-right": "~/.local/bin/ryu-center",
+    "on-click-middle": "~/.local/bin/ryu-weather --refresh; pkill -RTMIN+10 -x waybar || true"
   },
 
   "hyprland/language": {
     "format": "󰌌 {short}",
     "tooltip": true,
-    "on-click": "~/.local/bin/ryu-center",
-    "on-click-right": "~/.local/bin/ryu-board"
+    "on-click": "~/.local/bin/ryu-status layout cycle",
+    "on-click-right": "~/.local/bin/ryu-center"
   },
 
   "custom/dnd": {

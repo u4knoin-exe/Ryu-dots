@@ -76,6 +76,7 @@ class IsolatedBoardTest(unittest.TestCase):
             "NOTES_TAB": config / "notes.tab",
             "NOTES_NAMES": config / "notes.names.json",
             "NOTES_EXPORT": notes / "board-notes-export.md",
+            "PALETTE_HISTORY": notes / "board-palette-history.txt",
             "DND_STATE": config / "dnd.state",
             "STATS_FILE": notes / "board-stats.json",
             "TIMER_FILE": state / "timers.json",
@@ -98,6 +99,26 @@ class IsolatedBoardTest(unittest.TestCase):
                 os.environ[k] = v
         import shutil
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+class MouseParserTests(unittest.TestCase):
+    def key(self, data: bytes):
+        term = C.RawTerminal(mouse=True)
+        term._buf.extend(data)
+        return term._parse_key()
+
+    def test_sgr_and_x10_mouse_events(self):
+        self.assertEqual(self.key(b"\x1b[<0;12;7M"), "mouse:left:12:7")
+        self.assertEqual(self.key(b"\x1b[<2;10;6M"), "mouse:right:10:6")
+        self.assertEqual(self.key(b"\x1b[<1;10;6M"), "mouse:middle:10:6")
+        self.assertEqual(self.key(b"\x1b[<2;10;6m"), "mouse")
+        self.assertEqual(self.key(b"\x1b[<64;3;4M"), "mouse:scroll-up:3:4")
+        self.assertEqual(self.key(b"\x1b[<65;3;4M"), "mouse:scroll-down:3:4")
+        # X10 fallback: 32 + button, 32 + x, 32 + y
+        self.assertEqual(self.key(b"\x1b[M" + bytes([32 + 2, 32 + 10, 32 + 6])), "mouse:right:10:6")
+        self.assertEqual(self.key(b"\x1b[M" + bytes([32, 32 + 1, 32 + 2])), "mouse:left:1:2")
+        self.assertEqual(self.key(b"\x1b[A"), "up")
+        self.assertIsNone(self.key(b"\x1b[<2;10"))  # incomplete sequence waits for more bytes
 
 
 class MathAndDurationTests(unittest.TestCase):
@@ -350,6 +371,88 @@ class PaletteTests(IsolatedBoardTest):
         msg, _ = B.palette_execute("mute", timers, ui, 0.0)
         self.assertIn("muted", msg)
 
+    def test_palette_suggestions_help_and_history(self):
+        self.assertEqual(B.palette_suggestions(""), B.PALETTE_ACTIONS)
+        sugs = B.palette_suggestions(":foc")
+        self.assertTrue(sugs)
+        self.assertTrue(sugs[0][0].startswith("focus"))
+        self.assertGreater(B.fuzzy_score("fc", "focus"), 0)
+        self.assertIsNone(B.fuzzy_score("zzz", "focus"))
+        self.assertIsNone(B.fuzzy_score("zzz", ""))
+
+        timers = B.default_timers()
+        ui = make_ui()
+        msg, changed = B.palette_execute(":help", timers, ui, 0.0)
+        self.assertEqual(msg, B.PALETTE_HELP)
+        self.assertFalse(changed)
+        self.assertIn("focus", msg)
+        self.assertEqual(B.load_palette_history(), [":help"])
+        msg, _ = B.palette_execute("?", timers, ui, 0.0)
+        self.assertEqual(msg, B.PALETTE_HELP)
+        # failed commands are not added to history
+        B.palette_execute("nope", timers, ui, 0.0)
+        self.assertEqual(B.load_palette_history(), [":help", "?"])
+        B.palette_execute("=2+2", timers, ui, 0.0)
+        self.assertEqual(B.load_palette_history(), [":help", "?", "=2+2"])
+        self.assertEqual(ui["palette_history"], [":help", "?", "=2+2"])
+        # dedupe + 50-entry cap
+        for i in range(60):
+            B.record_palette_history(f"cmd {i}")
+        hist = B.load_palette_history()
+        self.assertEqual(len(hist), 50)
+        self.assertEqual(hist[-1], "cmd 59")
+        B.record_palette_history("cmd 10")
+        self.assertEqual(B.load_palette_history()[-1], "cmd 10")
+        self.assertEqual(len(B.load_palette_history()), 50)
+        # suggestions overlay renders the action list
+        ui["palette_active"] = True
+        ui["palette_value"] = ""
+        ui["palette_idx"] = 1
+        term = FakeTerm(110, 32)
+        B.render(term, C.load_palette(), ui)
+        plain = C.strip_ansi(term.out)
+        self.assertIn("focus 25", plain)
+        self.assertIn("start a 25 minute focus session", plain)
+
+    def test_palette_focus_task_matching_and_picker(self):
+        B.save_notes(["- [ ] write docs", "- [ ] write tests", "- [ ] fix bug"], 0)
+        timers = B.default_timers()
+        ui = make_ui()
+        msg, changed = B.palette_execute(":focus zzz", timers, ui, 10.0)
+        self.assertIn("no open task matches", msg)
+        self.assertFalse(changed)
+        self.assertIsNone(ui.get("task_picker"))
+        self.assertEqual(B.load_palette_history(), [])
+
+        msg, changed = B.palette_execute(":focus bug", timers, ui, 10.0)
+        self.assertTrue(changed)
+        pom = timers["pomodoro"]
+        self.assertEqual(pom["task"], "fix bug")
+        self.assertTrue(pom["running"])
+        self.assertEqual(pom["deadline"], 10.0 + pom["durations"]["work"])
+        self.assertIn("fix bug", msg)
+        self.assertIsNone(ui.get("task_picker"))
+        self.assertEqual(B.load_palette_history(), [":focus bug"])
+
+        msg, changed = B.palette_execute(":focus write", timers, ui, 20.0)
+        self.assertFalse(changed)
+        picker = ui["task_picker"]
+        self.assertEqual(picker["query"], "write")
+        self.assertEqual(picker["matches"], ["write docs", "write tests"])
+        self.assertEqual(picker["idx"], 0)
+        self.assertIn("pick task", msg)
+        # single-token match still matches via subsequence
+        B.save_notes(["- [ ] only one"], 0)
+        ui2 = make_ui()
+        msg, changed = B.palette_execute(":focus only", timers, ui2, 30.0)
+        self.assertTrue(changed)
+        self.assertEqual(timers["pomodoro"]["task"], "only one")
+        # explicit minutes with task arg still works
+        msg, changed = B.palette_execute(":focus 15 deep work", timers, ui2, 40.0)
+        self.assertTrue(changed)
+        self.assertEqual(timers["pomodoro"]["durations"]["work"], 900)
+        self.assertEqual(timers["pomodoro"]["deadline"], 40.0 + 900)
+
 
 class NotesMaintenanceTests(IsolatedBoardTest):
     def test_rename_export_and_delete_shift(self):
@@ -418,6 +521,18 @@ class NotesKeyTests(IsolatedBoardTest):
         self.assertEqual(B.note_handle_key(ui, "ctrl-r"), "rename-note")
         self.assertEqual(B.note_handle_key(ui, "ctrl-x"), "delete-note")
         self.assertEqual(B.note_handle_key(ui, "ctrl-e"), "export-notes")
+        # ctrl+d toggles the checklist marker like ctrl+l
+        ui["notes"] = ["- [ ] open task", "plain line"]
+        ui["cur_row"], ui["cur_col"] = 0, 0
+        ui["dirty"] = False
+        self.assertIsNone(B.note_handle_key(ui, "ctrl-d"))
+        self.assertEqual(ui["notes"][0], "- [x] open task")
+        self.assertTrue(ui["dirty"])
+        self.assertIsNone(B.note_handle_key(ui, "ctrl-d"))
+        self.assertEqual(ui["notes"][0], "- [ ] open task")
+        ui["cur_row"] = 1
+        self.assertIsNone(B.note_handle_key(ui, "ctrl-d"))
+        self.assertEqual(ui["notes"][1], "- [ ] plain line")
         ui["note_preview"] = True
         ui["top_line"] = 3
         self.assertIsNone(B.note_handle_key(ui, "up"))
@@ -428,6 +543,38 @@ class NotesKeyTests(IsolatedBoardTest):
         self.assertEqual(B.note_handle_key(ui, "ctrl-g"), "toggle-preview")
         self.assertIsNone(B.note_handle_key(ui, "enter"))
         self.assertTrue(ui["note_preview"])
+
+    def test_note_right_click_toggles_checklist_line(self):
+        ui = make_ui("notes")
+        ui["notes"] = ["- [ ] open task", "- [x] done task", "plain"]
+        ui["cur_row"], ui["cur_col"] = 0, 12
+        ui["top_line"] = 0
+        ui["dirty"] = False
+        self.assertFalse(B.note_right_click(ui, "mouse:left:4:6", 24))
+        self.assertFalse(B.note_right_click(ui, "mouse:right:4:4", 24))  # above editor
+        self.assertFalse(B.note_right_click(ui, "mouse:right:4:24", 24))  # footer
+        self.assertFalse(B.note_right_click(ui, "bogus", 24))
+        self.assertTrue(B.note_right_click(ui, "mouse:right:10:7", 24))  # editor row 2
+        self.assertEqual(ui["notes"][1], "- [ ] done task")
+        self.assertEqual(ui["cur_row"], 1)
+        self.assertTrue(ui["dirty"])
+        # scrolled notes map to top_line offset; non-checklist lines still toggle
+        ui["top_line"] = 2
+        ui["notes"].append("line 4")
+        ui["notes"].append("line 5")
+        self.assertTrue(B.note_right_click(ui, "mouse:right:10:6", 24))
+        self.assertEqual(ui["notes"][2], "- [ ] plain")
+        self.assertEqual(ui["cur_row"], 2)
+        # preview / find / prompts ignore clicks
+        ui["note_preview"] = True
+        self.assertFalse(B.note_right_click(ui, "mouse:right:10:6", 24))
+        ui["note_preview"] = False
+        ui["find_active"] = True
+        self.assertFalse(B.note_right_click(ui, "mouse:right:10:6", 24))
+        ui["find_active"] = False
+        ui["note_prompt_mode"] = "rename"
+        self.assertFalse(B.note_right_click(ui, "mouse:right:10:6", 24))
+        ui["note_prompt_mode"] = None
 
     def test_open_note_slot_resets_preview_and_prompt(self):
         ui = make_ui("notes")
@@ -511,6 +658,38 @@ class RenderFeatureTests(IsolatedBoardTest):
         ui2["palette_value"] = "2+2"
         out = self.assert_render_ok(ui2, 110, 32)
         self.assertNotIn("command palette", out.lower())
+
+    def test_task_picker_and_emphasis_render(self):
+        for theme in ("glass", "brutal"):
+            for w, h in ((148, 40), (110, 32), (76, 24)):
+                with self.subTest(theme=theme, size=(w, h)):
+                    ui = make_ui("focus", theme)
+                    ui["task_picker"] = {
+                        "query": "write",
+                        "matches": ["write docs", "write tests", "rewrite readme", "write more"],
+                        "idx": 2,
+                    }
+                    out = self.assert_render_ok(ui, w, h)
+                    if w >= 76:
+                        self.assertIn("pick task", out.lower())
+                        self.assertIn("write docs", out)
+                        self.assertIn("write tests", out)
+        ui = make_ui("focus")
+        ui["stats"]["tasks"] = {
+            "write docs": {"sessions": 2, "focus_secs": 3000, "last": B.today_str()},
+            "fix bug": {"sessions": 1, "focus_secs": 1500, "last": B.today_str()},
+            "tiny": {"sessions": 1, "focus_secs": 60, "last": B.today_str()},
+        }
+        out = self.assert_render_ok(ui, 148, 40)
+        self.assertIn("write docs", out)
+        self.assertIn("fix bug", out)
+        self.assertNotIn("tiny", out)
+        self.assertIn("50m", out)
+        self.assertIn("25m", out)
+        self.assertEqual(B.top_task_stats(ui["stats"], 2),
+                         [("write docs", 2, 3000), ("fix bug", 1, 1500)])
+        self.assertEqual(B.top_task_stats({"tasks": {"": {"sessions": 1}, "x": {"sessions": 0, "focus_secs": 0}}}), [])
+        self.assertEqual(B.top_task_stats(None), [])
 
 
 if __name__ == "__main__":

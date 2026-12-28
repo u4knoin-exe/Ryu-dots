@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # ryu-ws-events: watches Hyprland and keeps the workspace state for the Waybar buttons up to date.
 # Writes $XDG_RUNTIME_DIR/ryu-ws.state and nudges Waybar (signal 8) only when something changed.
+# The state records active=<focused workspace> plus active.<output>=<workspace> for every
+# monitor, so each bar on a multi-monitor desk highlights its own output's workspace.
 STATE="${XDG_RUNTIME_DIR:-/tmp}/ryu-ws.state"
 LOG="${XDG_RUNTIME_DIR:-/tmp}/ryu-ws.log"
 SOCK="${XDG_RUNTIME_DIR:-/tmp}/hypr/${HYPRLAND_INSTANCE_SIGNATURE:-}/.socket2.sock"
@@ -14,6 +16,11 @@ if [ "${1:-}" = "--check" ]; then
   # 124 = still connected when the timeout hit = good
   if [ "$rc" -eq 124 ]; then echo "connected"; exit 0; fi
   echo "socat failed (exit $rc): ${err:-no message}"; exit 2
+fi
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "usage: ryu-ws-events [--check|--active]"
+  exit 0
 fi
 
 # Parsing: JSON first (stable across Hyprland versions), the old plain-text output as a fallback.
@@ -32,15 +39,37 @@ occupied_ws() {
   printf '%s' "$out"
 }
 
+# one active.<monitor>=<workspace> line per output, newest Hyprland JSON first
+monitor_states() {
+  command -v python3 >/dev/null 2>&1 || return 0
+  hyprctl monitors -j 2>/dev/null | python3 -c '
+import json, sys
+try:
+    mons = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for m in sorted(mons or [], key=lambda x: str(x.get("name", ""))):
+    name = str(m.get("name") or "").strip()
+    ws = m.get("activeWorkspace") or {}
+    wid = ws.get("id")
+    if name and isinstance(wid, int):
+        print(f"active.{name}={wid}")
+' 2>/dev/null || true
+}
+
 # ryu-ws-events --active: print the active workspace as this script sees it (ryu-doctor uses this)
 if [ "${1:-}" = "--active" ]; then active_ws; echo; exit 0; fi
 
 update() {
-  local active occupied new cur=""
+  local active occupied new cur="" mons
   active="$(active_ws)"
   occupied="$(occupied_ws)"
+  mons="$(monitor_states || true)"
   new="active=${active:-1}
 occupied=${occupied}"
+  if [ -n "$mons" ]; then
+    new="$new"$'\n'"$mons"
+  fi
   [ -f "$STATE" ] && cur="$(<"$STATE")"
   if [ "$new" != "$cur" ]; then
     printf '%s\n' "$new" > "$STATE"

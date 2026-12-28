@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 # ryu-perf [on|off|toggle]: performance mode (no blur, shadows or animations). Handy on battery.
+case "${1:-}" in
+  -h|--help|help)
+    awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
+    exit 0 ;;
+esac
 F="$HOME/.config/hypr/perf.lua"
 cur="$(sed -nE 's/^local mode *= *"([a-z]+)".*/\1/p' "$F" | head -1)"
 case "${1:-toggle}" in

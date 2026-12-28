@@ -1,9 +1,21 @@
 #!/usr/bin/env bash
 # ryu-weather: weather chip for the Pulse bar (condition glyph + temperature).
+#   ryu-weather            print Waybar JSON for the cached weather (fetch if stale)
+#   ryu-weather --refresh  force a fresh fetch from wttr.in, then print JSON
 # Reads the ryu-board weather cache (~/.cache/ryu/board/weather.json) and
 # refreshes it from wttr.in when missing or older than RYU_WEATHER_MAX_AGE
 # seconds (default 900). Set RYU_WEATHER_NO_FETCH=1 to stay offline.
+# The cache also stores the city's lat/lon so ryu-schedule solar mode can use it.
 set -u
+REFRESH=0
+case "${1:-}" in
+  -h|--help|help)
+    awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
+    exit 0 ;;
+  --refresh) REFRESH=1 ;;
+  '') ;;
+  *) echo "ryu-weather: unknown option: $1" >&2; exit 2 ;;
+esac
 HYPR_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
 REPO="$(cd "$(dirname "$(readlink -f "$HYPR_CONFIG/animations.lua" 2>/dev/null)")/../.." 2>/dev/null && pwd)" || REPO=""
 PAL="${REPO:+$REPO/theme/palette.env}"
@@ -22,7 +34,7 @@ if [ -r "$PAL" ]; then
   done < "$PAL"
 fi
 
-python3 - "$CACHE" "$CITY" "$MAX_AGE" "$NO_FETCH" "$accent" "$fg" "$muted" <<'PY'
+python3 - "$CACHE" "$CITY" "$MAX_AGE" "$NO_FETCH" "$accent" "$fg" "$muted" "$REFRESH" <<'PY'
 import json
 import os
 import subprocess
@@ -31,7 +43,7 @@ import time
 import urllib.parse
 import xml.sax.saxutils
 
-cache_path, city, max_age_s, no_fetch, accent, fg, muted = sys.argv[1:8]
+cache_path, city, max_age_s, no_fetch, accent, fg, muted, refresh = sys.argv[1:9]
 try:
     max_age = float(max_age_s)
 except ValueError:
@@ -79,6 +91,8 @@ def fetch():
         "desc": wttr_text(cur.get("weatherDesc")) or "—",
         "humidity": str(cur.get("humidity", "?")),
         "wind": str(cur.get("windspeedKmph", "?")),
+        "lat": wttr_text(area.get("latitude")),
+        "lon": wttr_text(area.get("longitude")),
         "forecast": [],
     }
     try:
@@ -95,7 +109,8 @@ def fetch():
 
 
 data, at = load_cache()
-if data is None or time.time() - at > max_age:
+force = refresh == "1"
+if force or data is None or time.time() - at > max_age:
     fresh = fetch()
     if fresh is not None:
         data = fresh

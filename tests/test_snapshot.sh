@@ -68,6 +68,17 @@ grep -q '~ accent: aaaaaa -> cccccc' "$T/diff.txt"
 grep -q 'changed .config/ryu/weather.city' "$T/diff.txt"
 grep -q 'added   .config/hypr/extra.conf' "$T/diff.txt"
 ! grep -q 'repo/theme/palette.env' "$T/diff.txt"
+# unified text diffs for changed and added small config files
+grep -q '^unified diffs:$' "$T/diff.txt"
+grep -q '^--- a/\.config/ryu/weather\.city$' "$T/diff.txt"
+grep -q '^+++ b/\.config/ryu/weather\.city$' "$T/diff.txt"
+grep -q '^-oldcity$' "$T/diff.txt"
+grep -q '^+newcity$' "$T/diff.txt"
+grep -q '^--- a/\.config/hypr/old\.conf$' "$T/diff.txt"
+grep -q '^-hypr old$' "$T/diff.txt"
+grep -q '^+hypr new$' "$T/diff.txt"
+grep -q '^--- a/\.config/hypr/extra\.conf$' "$T/diff.txt"
+grep -q '^+extra$' "$T/diff.txt"
 run2 diff base > "$T/diff2.txt"
 grep -q '~ theme: mono -> ocean' "$T/diff2.txt"
 
@@ -95,4 +106,23 @@ grep -q 'no snapshots yet' "$T/list3.txt"
 [ ! -e "$T/snaps3/latest" ]
 ! run3 delete nope >/dev/null 2>&1
 [ ! -e "$T/snaps3/latest" ]
-echo "snapshot diff/--only/delete OK"
+
+# prune keeps newest N (and latest) and validates the keep count
+run4() { HOME="$T/home" RYU_SNAPSHOT_DIR="$T/snaps4" "$T/repo/bin/ryu-snapshot" "$@"; }
+for n in one two three four; do
+  run4 create "$n" >/dev/null
+  sleep 0.05
+done
+[ "$(find "$T/snaps4" -maxdepth 1 -name 'snap-*.tar.gz' | wc -l)" -eq 4 ]
+run4 prune 2 > "$T/prune.txt"
+grep -q '^removed snap-' "$T/prune.txt"
+grep -q '^pruned 2 snapshot(s), kept 2$' "$T/prune.txt"
+[ "$(find "$T/snaps4" -maxdepth 1 -name 'snap-*.tar.gz' | wc -l)" -eq 2 ]
+[ -f "$T/snaps4/latest" ]
+run4 prune 1 > "$T/prune2.txt"
+grep -q '^pruned 1 snapshot(s), kept 1$' "$T/prune2.txt"
+[ "$(find "$T/snaps4" -maxdepth 1 -name 'snap-*.tar.gz' | wc -l)" -eq 1 ]
+! run4 prune 0 >/dev/null 2>&1
+! run4 prune abc >/dev/null 2>&1
+run4 --help | grep -q prune
+echo "snapshot diff/--only/delete/prune OK"

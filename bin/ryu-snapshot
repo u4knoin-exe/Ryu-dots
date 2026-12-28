@@ -5,13 +5,19 @@
 #   ryu-snapshot list                list saved snapshots (newest first, * = latest)
 #   ryu-snapshot restore [id|latest] restore a snapshot (default: latest)
 #   ryu-snapshot restore --only <path> [id|latest]  restore one file or folder
-#   ryu-snapshot diff <a> <b>        compare two snapshots (files + palette keys)
+#   ryu-snapshot diff <a> <b>        compare two snapshots (files, palette keys, unified text diffs)
+#   ryu-snapshot prune [keep]        remove snapshots older than the newest [keep] (default RYU_SNAPSHOT_KEEP)
 #   ryu-snapshot delete <id>         remove one snapshot
 #   ryu-snapshot undo                restore the latest snapshot
 # Snapshots live in ~/.cache/ryu/snapshots (override RYU_SNAPSHOT_DIR); the newest
 # RYU_SNAPSHOT_KEEP (default 10) are kept. User notes and focus stats are never
 # overwritten by a restore, and re-running theme/apply.sh after a restore makes
 # the restored palette live.
+case "${1:-}" in
+  -h|--help|help)
+    awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
+    exit 0 ;;
+esac
 set -u
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 SNAP_DIR="${RYU_SNAPSHOT_DIR:-$HOME/.cache/ryu/snapshots}"
@@ -229,10 +235,12 @@ diff_snapshots() {
   ta="$(extract_snapshot "$name_a")" || { echo "ryu-snapshot: cannot read $name_a" >&2; return 1; }
   tb="$(extract_snapshot "$name_b")" || { rm -rf "$ta"; echo "ryu-snapshot: cannot read $name_b" >&2; return 1; }
   python3 - "$ta" "$tb" "$name_a" "$name_b" <<'PY'
+import difflib
 import os
 import sys
 
 root_a, root_b, name_a, name_b = sys.argv[1:5]
+MAX_DIFF_BYTES = 64 * 1024
 
 def walk(root):
     out = {}
@@ -314,6 +322,36 @@ if changes:
         print(f"  {status:<7} {disp}")
 else:
     print("files: no changes")
+
+def text_lines(entry):
+    if entry is None:
+        return [], True
+    kind, data = entry
+    if kind != "file" or len(data) > MAX_DIFF_BYTES or b"\0" in data:
+        return None, False
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, False
+    return text.splitlines(), True
+
+diffs = []
+for status, rel in changes:
+    old_lines, old_ok = text_lines(a.get(rel))
+    new_lines, new_ok = text_lines(b.get(rel))
+    if not old_ok or not new_ok:
+        continue
+    disp = rel[5:] if rel.startswith(("home/", "repo/")) else rel
+    lines = list(difflib.unified_diff(
+        old_lines, new_lines,
+        fromfile=f"a/{disp}", tofile=f"b/{disp}", lineterm="",
+    ))
+    if lines:
+        diffs.append("\n".join(lines))
+if diffs:
+    print("unified diffs:")
+    for chunk in diffs:
+        print(chunk)
 if not pchanges and not changes:
     print("snapshots are identical")
 PY
@@ -373,6 +411,26 @@ restore_only() {
   fi
   echo "restored $rel from $name"
   [ -n "$pre" ] && echo "previous state saved: $(basename "$pre")"
+  return 0
+}
+
+prune_command() {
+  local keep="${1:-$KEEP}" latest="" f name count=0 removed=0
+  case "$keep" in ''|*[!0-9]*) echo "ryu-snapshot: keep count must be a positive number" >&2; return 2 ;; esac
+  [ "$keep" -ge 1 ] || { echo "ryu-snapshot: keep count must be a positive number" >&2; return 2; }
+  [ -d "$SNAP_DIR" ] || { echo "no snapshots to prune"; return 0; }
+  [ -f "$SNAP_DIR/latest" ] && latest="$(head -1 "$SNAP_DIR/latest")"
+  while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    count=$((count + 1))
+    name="$(basename "$f")"
+    if [ "$count" -gt "$keep" ] && [ "$name" != "$latest" ]; then
+      rm -f -- "$f" || continue
+      removed=$((removed + 1))
+      printf 'removed %s\n' "$name"
+    fi
+  done < <(ls -1t "$SNAP_DIR"/snap-*.tar.gz 2>/dev/null)
+  printf 'pruned %s snapshot(s), kept %s\n' "$removed" "$((count - removed))"
   return 0
 }
 
@@ -441,14 +499,17 @@ case "$cmd" in
   diff)
     diff_snapshots "${2:-}" "${3:-latest}"
     ;;
+  prune)
+    prune_command "${2:-$KEEP}"
+    ;;
   delete|rm|remove)
     delete_snapshot "${2:-}"
     ;;
   -h|--help|help)
-    sed -n '2,16p' "$(readlink -f "${BASH_SOURCE[0]}")" | sed 's/^# \{0,1\}//'
+    awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
     ;;
   *)
-    echo "usage: ryu-snapshot [create [label] | list | restore [--only <path>] [id|latest] | diff <a> <b> | delete <id> | undo]" >&2
+    echo "usage: ryu-snapshot [create [label] | list | restore [--only <path>] [id|latest] | diff <a> <b> | prune [keep] | delete <id> | undo]" >&2
     exit 2
     ;;
 esac

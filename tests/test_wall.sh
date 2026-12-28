@@ -88,4 +88,36 @@ wall --sync-palette >/dev/null
 grep -qxF 'ryu-theme wall --full dark' "$T/home/calls.log"
 rm -f "$T/home/.cache/ryu-wall/current"
 ! wall --sync-palette dark >/dev/null 2>&1
-echo "wall favorites/presets/sync OK"
+
+# history and --undo with a stub awww
+cat > "$T/stubbin/awww" <<'STUB'
+#!/usr/bin/env bash
+if [ "${1:-}" = img ]; then
+  printf '%s\n' "${2:-}" >> "$HOME/awww.log"
+fi
+exit 0
+STUB
+chmod +x "$T/stubbin/awww"
+wall --help | grep -q -- '--undo'
+wall --help | grep -q -- '--history'
+: > "$T/home/awww.log"
+rm -f "$T/home/.cache/ryu-wall/current" "$T/home/.cache/ryu-wall/history"
+wall --set "$T/walls/alpha.png" >/dev/null
+[ ! -s "$T/home/.cache/ryu-wall/history" ]
+wall --set "$T/walls/beta.png" >/dev/null
+wall --history | grep -Fxq "$T/walls/alpha.png"
+wall --set "$T/walls/alpha.png" >/dev/null
+wall --history > "$T/hist.txt"
+[ "$(head -1 "$T/hist.txt")" = "$T/walls/beta.png" ]
+[ "$(sed -n '2p' "$T/hist.txt")" = "$T/walls/alpha.png" ]
+out="$(wall --undo)"
+echo "$out" | grep -q 'restored beta.png'
+grep -Fxq "$T/walls/beta.png" "$T/home/.cache/ryu-wall/current"
+grep -Fxq "$T/walls/alpha.png" "$T/home/.cache/ryu-wall/history"
+! grep -Fxq "$T/walls/beta.png" "$T/home/.cache/ryu-wall/history"
+tail -n 1 "$T/home/awww.log" | grep -Fxq "$T/walls/beta.png"
+out="$(wall --undo)"
+echo "$out" | grep -q 'restored alpha.png'
+grep -Fxq "$T/walls/alpha.png" "$T/home/.cache/ryu-wall/current"
+! wall --undo >/dev/null 2>&1
+echo "wall favorites/presets/sync/undo OK"

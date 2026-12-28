@@ -13,6 +13,8 @@
 #   ryu-wall --favorite <f>  star / unstar a wallpaper (Alt+F in the picker)
 #   ryu-wall --favorites     list starred wallpapers
 #   ryu-wall --restore       re-apply the last wallpaper (used at login)
+#   ryu-wall --undo          re-apply the previous wallpaper from history
+#   ryu-wall --history       list previous wallpapers (newest first)
 #   ryu-wall --cache         build all thumbnails + palette swatches now
 #   ryu-wall --current       print the current wallpaper path
 #   ryu-wall --set <file>    apply a specific image or video
@@ -21,6 +23,11 @@
 # when it is installed. Thumbnails for picker entries carry a 6-swatch palette strip.
 # Picker: Enter apply · Alt+R random · Alt+S sort · Alt+F star · Alt+A favorites only ·
 #         Alt+C sync palette from current wallpaper · Alt+T slideshow interval.
+case "${1:-}" in
+  -h|--help|help)
+    awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
+    exit 0 ;;
+esac
 WALL_DIR="${WALL_DIR:-$HOME/Pictures/Wallpapers}"
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 REPO="$(cd "$(dirname "$SELF")/.." && pwd)"
@@ -31,7 +38,10 @@ AUTO="$CACHE/auto"
 PIDF="$CACHE/auto.pid"
 SORT_FILE="$CACHE/sort"
 FAV_FILE="$CACHE/favorites"
+HIST_FILE="$CACHE/history"
+NO_HISTORY=0
 PALETTE="$REPO/theme/palette.env"
+usage() { awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$SELF"; }
 mkdir -p "$THUMBS" "$META" "$WALL_DIR"
 WALL_DIR="$(cd "$WALL_DIR" && pwd -P)"
 FAV_ONLY=0
@@ -128,8 +138,40 @@ auto_preset_menu() {
   esac
 }
 
+push_history() { # previous wallpaper
+  local prev="$1" tmp
+  [ -n "$prev" ] && [ -f "$prev" ] || return 0
+  mkdir -p "$CACHE"
+  tmp="$HIST_FILE.tmp.$$"
+  {
+    printf '%s\n' "$prev"
+    [ -f "$HIST_FILE" ] && cat "$HIST_FILE"
+  } | awk '!seen[$0]++' | head -50 > "$tmp" && mv -f "$tmp" "$HIST_FILE"
+}
+
+undo_wall() {
+  local target tmp
+  while [ -f "$HIST_FILE" ] && [ -s "$HIST_FILE" ]; do
+    target="$(head -1 "$HIST_FILE")"
+    tmp="$HIST_FILE.tmp.$$"
+    tail -n +2 "$HIST_FILE" > "$tmp" && mv -f "$tmp" "$HIST_FILE"
+    [ -n "$target" ] && [ -f "$target" ] || continue
+    NO_HISTORY=1 apply "$target" || {
+      push_history "$target"
+      echo "ryu-wall: could not restore ${target##*/}" >&2
+      return 1
+    }
+    printf 'restored %s\n' "${target##*/}"
+    return 0
+  done
+  notify-send "ryu-wall" "no previous wallpaper in history" 2>/dev/null
+  echo "ryu-wall: no previous wallpaper in history" >&2
+  return 1
+}
+
 apply() {
-  local file="$1" rc=0
+  local file="$1" rc=0 prev=""
+  prev="$(cat "$CACHE/current" 2>/dev/null || true)"
   if is_video "$file"; then
     if [ -n "$MPVPAPER" ]; then
       pkill -x mpvpaper 2>/dev/null || true
@@ -159,6 +201,9 @@ apply() {
     notify-send "ryu-wall" "install awww, swaybg or mpvpaper"; return 1
   fi
   [ "$rc" -eq 0 ] || return 1
+  if [ "$NO_HISTORY" != 1 ] && [ -n "$prev" ] && [ "$prev" != "$file" ]; then
+    push_history "$prev"
+  fi
   printf '%s\n' "$file" > "$CACHE/current"
   record_theme "$file"
   if ! is_video "$file"; then
@@ -174,6 +219,12 @@ start_auto() {
 }
 
 case "${1:-}" in
+  -h|--help|help)
+    usage; exit 0 ;;
+  --undo)
+    undo_wall; exit $? ;;
+  --history)
+    [ -f "$HIST_FILE" ] && cat "$HIST_FILE"; exit 0 ;;
   --favorites|--fav-list)
     list_favs; exit 0 ;;
   --favorite|--star)

@@ -4,6 +4,11 @@
 #   ryu-shot launcher 5         (open the launcher during the delay)
 #   ryu-shot wallpaper 5        (open the wallpaper picker during the delay)
 #   ryu-shot lock               (locks the screen, captures it, unlock normally)
+case "${1:-}" in
+  -h|--help|help)
+    awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
+    exit 0 ;;
+esac
 REPO="${RYU_REPO:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)}"
 name="${1:-desktop}"; delay="${2:-3}"
 out="$REPO/assets/preview/$name.png"

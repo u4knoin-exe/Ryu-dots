@@ -4,21 +4,35 @@
 #   ryu-profile apply <name>      apply a profile (also: ryu-profile <name>)
 #   ryu-profile save <name>       save the current desk state as a profile
 #   ryu-profile show <name>       print a profile's fields
+#   ryu-profile current           print the last applied profile name
+#   ryu-profile next              cycle work -> focus -> night -> work
 #   ryu-profile delete <name>     remove a saved profile
 #   ryu-profile menu              pick a profile with rofi
 # Built-ins: work, focus, night (a saved profile with the same name overrides it).
 # Profiles live in ~/.config/ryu/profiles/<name>.conf and switch with a snapshot first.
+case "${1:-}" in
+  -h|--help|help)
+    awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
+    exit 0 ;;
+esac
 set -u
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 REPO="$(cd "$(dirname "$SELF")/.." && pwd)"
 BIN="$REPO/bin"
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}"
 PROFILES="$CONF/ryu/profiles"
+ACTIVE="$CONF/ryu/profile.current"
 PAL_FILE="$REPO/theme/palette.env"
 P_palette=""; P_wallpaper=""; P_bar_style=""; P_bar_mode=""
 P_shader=""; P_animations=""; P_layout=""; P_lock=""
 
-usage() { sed -n '2,12p' "$SELF" | sed 's/^# \{0,1\}//'; }
+usage() { awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$SELF"; }
+
+current_profile() {
+  local name
+  name="$(head -1 "$ACTIVE" 2>/dev/null || true)"
+  printf '%s\n' "${name:-}"
+}
 
 valid_name() {
   case "${1:-}" in ''|*[!A-Za-z0-9._-]*|.*) return 1 ;; esac
@@ -167,7 +181,7 @@ apply_profile() {
   [ -n "$name" ] || { echo "usage: ryu-profile apply <name>" >&2; return 2; }
   load_profile "$name" || { echo "ryu-profile: no such profile: $name" >&2; return 1; }
 
-  if [ -x "$BIN/ryu-snapshot" ]; then
+  if [ -x "$BIN/ryu-snapshot" ] && [ "${RYU_THEME_NO_SNAPSHOT:-0}" != 1 ] && [ "${RYU_PROFILE_NO_SNAPSHOT:-0}" != 1 ]; then
     "$BIN/ryu-snapshot" create "profile-$name" >/dev/null 2>&1 || true
   fi
   export RYU_THEME_NO_SNAPSHOT=1
@@ -205,6 +219,10 @@ apply_profile() {
     apply_lock "$P_lock" || rc=1
   fi
 
+  if [ "$rc" -eq 0 ]; then
+    mkdir -p "${ACTIVE%/*}" 2>/dev/null || true
+    printf '%s\n' "$name" > "$ACTIVE.tmp.$$" 2>/dev/null && mv -f "$ACTIVE.tmp.$$" "$ACTIVE" 2>/dev/null || true
+  fi
   if [ "${RYU_NO_NOTIFY:-0}" != 1 ] && command -v notify-send >/dev/null 2>&1; then
     notify-send "profile" "$name · ${P_palette:-keep} · ${P_bar_style:-keep} bar" >/dev/null 2>&1 || true
   fi
@@ -262,18 +280,37 @@ delete_profile() {
 }
 
 menu_profiles() {
-  local rows name pick
+  local rows name pick cur
   if ! command -v rofi >/dev/null 2>&1 || [ -z "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
     list_profiles
     return 0
   fi
   rows=""
+  cur="$(current_profile)"
   while IFS= read -r line; do
-    rows+="$line"$'\n'
+    name="${line%%[[:space:]]*}"
+    if [ -n "$cur" ] && [ "$name" = "$cur" ]; then
+      rows+="● $line"$'\n'
+    else
+      rows+="○ $line"$'\n'
+    fi
   done < <(list_profiles)
   pick="$(printf '%s' "$rows" | rofi -dmenu -i -no-custom -theme "$HOME/.config/rofi/ryu.rasi" -p profile)" || return 0
-  name="${pick%%[[:space:]]*}"
+  name="${pick#*[●○] }"
+  name="${name%%[[:space:]]*}"
   [ -n "$name" ] && apply_profile "$name"
+}
+
+cycle_profile() {
+  local cur next
+  cur="$(current_profile)"
+  case "$cur" in
+    work) next=focus ;;
+    focus) next=night ;;
+    night) next=work ;;
+    *) next=work ;;
+  esac
+  apply_profile "$next"
 }
 
 case "${1:-}" in
@@ -281,6 +318,8 @@ case "${1:-}" in
   apply|use)      apply_profile "${2:-}" ;;
   save|capture)   save_profile "${2:-}" ;;
   show|cat)       show_profile "${2:-}" ;;
+  current)        current_profile ;;
+  next|cycle)     cycle_profile ;;
   delete|rm)      delete_profile "${2:-}" ;;
   menu)           menu_profiles ;;
   -h|--help|help) usage ;;

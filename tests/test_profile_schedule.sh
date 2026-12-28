@@ -80,6 +80,7 @@ done
 grep -q '^qylock$' "$T/home/.config/ryu/lock"
 grep -q '^clockwork$' "$T/home/.config/qylock/theme"
 grep -q '^palette=mono$' "$T/home/.config/ryu/profiles/custom.conf"
+[ "$(prof current)" = custom ]
 
 # builtin profile and name override
 : > "$T/home/calls.log"
@@ -88,6 +89,32 @@ grep -qxF "ryu-theme amoled" "$T/home/calls.log"
 grep -qxF "ryu-shader paper" "$T/home/calls.log"
 grep -qxF "ryu-bar style minimal" "$T/home/calls.log"
 grep -qxF "ryu-anim off" "$T/home/calls.log"
+[ "$(prof current)" = focus ]
+
+# next cycles work -> focus -> night -> work
+: > "$T/home/calls.log"
+prof next >/dev/null
+[ "$(prof current)" = night ]
+grep -qxF "ryu-theme ember" "$T/home/calls.log"
+prof next >/dev/null
+[ "$(prof current)" = work ]
+grep -qxF "ryu-theme mono" "$T/home/calls.log"
+prof next >/dev/null
+[ "$(prof current)" = focus ]
+grep -qxF "ryu-theme amoled" "$T/home/calls.log"
+grep -qxF "ryu-snapshot create profile-night" "$T/home/calls.log"
+
+# NO_SNAPSHOT env guards skip the pre-apply snapshot
+: > "$T/home/calls.log"
+RYU_PROFILE_NO_SNAPSHOT=1 prof apply custom >/dev/null
+[ "$(prof current)" = custom ]
+! grep -q 'ryu-snapshot' "$T/home/calls.log"
+: > "$T/home/calls.log"
+RYU_THEME_NO_SNAPSHOT=1 prof apply focus >/dev/null
+[ "$(prof current)" = focus ]
+! grep -q 'ryu-snapshot' "$T/home/calls.log"
+! prof --bogus >/dev/null 2>&1
+
 prof save focus >/dev/null
 prof list > "$T/list2.txt"
 grep -q '^focus .*custom' "$T/list2.txt"
@@ -163,6 +190,20 @@ sched apply >/dev/null
 sched menu > "$T/menu.txt"
 grep -q '^enabled=no$' "$T/menu.txt"
 
+# solar mode falls back to the weather cache coordinates when lat/lon are empty
+sed -i 's/^lat=.*/lat=/; s/^lon=.*/lon=/' "$T/home/.config/ryu/schedule.conf"
+mkdir -p "$T/home/.cache/ryu/board"
+printf '{"at": 1, "data": {"city": "Graz", "lat": "47.07", "lon": "15.44"}}\n' > "$T/home/.cache/ryu/board/weather.json"
+sched status > "$T/st.txt"
+grep -q '^solar=47.07,15.44$' "$T/st.txt"
+grep -q '^solar_source=weather$' "$T/st.txt"
+grep -Eq '^day_time=([01][0-9]|2[0-3]):[0-5][0-9]$' "$T/st.txt"
+sched set lat 48.2 >/dev/null
+sched set lon 16.37 >/dev/null
+sched status > "$T/st.txt"
+grep -q '^solar=48.2,16.37$' "$T/st.txt"
+grep -q '^solar_source=manual$' "$T/st.txt"
+
 # daemon lifecycle can restart at login
 ! RYU_SCHEDULE_INTERVAL=1 sched start >/dev/null 2>&1
 RYU_SCHEDULE_INTERVAL=1 sched on light amoled >/dev/null
@@ -174,5 +215,36 @@ I=0; while [ ! -f "$T/run/ryu-schedule.pid" ] && [ "$I" -lt 20 ]; do sleep 0.05;
 [ -f "$T/run/ryu-schedule.pid" ]
 sched off >/dev/null
 [ ! -f "$T/run/ryu-schedule.pid" ]
+
+# scheduled profiles switch together with the palette, without snapshots
+sched set mode times >/dev/null
+sched set day-time 00:00 >/dev/null
+sched set night-time 23:59 >/dev/null
+sched set day ocean >/dev/null
+sched set night ocean >/dev/null
+! sched set day-profile nope >/dev/null 2>&1
+! sched set night-profile nope >/dev/null 2>&1
+sched set day-profile work >/dev/null
+sched set night-profile work >/dev/null
+grep -q '^day_profile=work$' "$T/home/.config/ryu/schedule.conf"
+grep -q '^night_profile=work$' "$T/home/.config/ryu/schedule.conf"
+sched status > "$T/st.txt"
+grep -q '^day_profile=work$' "$T/st.txt"
+grep -q '^night_profile=work$' "$T/st.txt"
+rm -f "$T/home/.config/ryu/profile.current" "$T/home/.cache/ryu/schedule.state"
+: > "$T/home/calls.log"
+RYU_SCHEDULE_INTERVAL=1 sched on ocean ocean >/dev/null
+I=0; while [ ! -f "$T/home/.cache/ryu/schedule.state" ] && [ "$I" -lt 40 ]; do sleep 0.05; I=$((I + 1)); done
+[ "$(cat "$T/home/.config/ryu/profile.current" 2>/dev/null)" = work ]
+grep -q '^profile=work$' "$T/home/.cache/ryu/schedule.state"
+grep -qxF "ryu-theme mono" "$T/home/calls.log"
+! grep -q 'ryu-snapshot' "$T/home/calls.log"
+sched off >/dev/null
+[ ! -f "$T/run/ryu-schedule.pid" ]
+sched set day-profile off >/dev/null
+sched set night-profile off >/dev/null
+sched status > "$T/st.txt"
+grep -q '^day_profile=off$' "$T/st.txt"
+grep -q '^night_profile=off$' "$T/st.txt"
 sched --help >/dev/null
 echo "profile + schedule OK"

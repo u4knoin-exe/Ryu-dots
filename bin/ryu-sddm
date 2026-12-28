@@ -3,6 +3,11 @@
 #   preview   render the theme and open it in a test window (no root, nothing changes)
 #   install   copy the theme to /usr/share/sddm/themes/ryu and enable it (sudo)
 #   remove    disable it again (sudo); your previous login screen comes back
+case "${1:-}" in
+  -h|--help|help)
+    awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
+    exit 0 ;;
+esac
 set -u
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 SRC="$REPO/theme/sddm"

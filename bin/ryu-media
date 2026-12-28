@@ -4,6 +4,11 @@
 # text when nothing is playing so Waybar hides the module.
 #   ryu-media            full: icon, bold title, artist, progress bar, elapsed/total
 #   ryu-media --compact  slim: icon, bold title, mini progress bar
+case "${1:-}" in
+  -h|--help|help)
+    awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
+    exit 0 ;;
+esac
 set -u
 COMPACT=0
 case "${1:-}" in --compact|-c) COMPACT=1 ;; esac

@@ -1,0 +1,183 @@
+#compdef ryu-anim ryu-bar ryu-bench ryu-board ryu-cava ryu-center ryu-doctor ryu-keys ryu-layout ryu-lock ryu-media ryu-now ryu-osd ryu-palette ryu-perf ryu-power ryu-profile ryu-pulse ryu-qylock ryu-rec ryu-saver ryu-schedule ryu-sddm ryu-session ryu-shader ryu-shot ryu-snapshot ryu-spicetify ryu-splash ryu-status ryu-theme ryu-update ryu-waifu ryu-wall ryu-weather ryu-ws ryu-ws-events nightlight wifi-menu
+
+_ryu_themes() {
+  local -a themes
+  themes=(mono amoled light ember ocean sakura wall)
+  local repo f
+  repo="${${(%):-%x}:A:h:h}"
+  for f in "$repo"/theme/palettes/*.env(N); do
+    themes+=("${${f:t}%.env}")
+  done
+  _describe 'theme' themes
+}
+
+_ryu_profiles() {
+  local -a profiles
+  profiles=(work focus night)
+  local f
+  for f in "$HOME"/.config/ryu/profiles/*.conf(N); do
+    profiles+=("${${f:t}%.conf}")
+  done
+  _describe 'profile' profiles
+}
+
+_ryu_snapshots() {
+  local dir="${RYU_SNAPSHOT_DIR:-$HOME/.cache/ryu/snapshots}"
+  local -a snaps
+  snaps=(latest)
+  local f
+  for f in "$dir"/snap-*.tar.gz(N); do
+    snaps+=("${${f:t}%.tar.gz}")
+  done
+  _describe 'snapshot' snaps
+}
+
+_ryu() {
+  local cmd="${words[1]}"
+  local -a actions
+  case "$cmd" in
+    ryu-anim)
+      _arguments '1:preset:(snappy smooth off)' ;;
+    ryu-layout)
+      _arguments '1:layout:(dwindle scrolling)' ;;
+    ryu-perf)
+      _arguments '1:mode:(on off toggle)' ;;
+    ryu-bar)
+      if (( CURRENT == 2 )); then
+        _values 'command' idle active watch toggle mode style menu start restart reload status
+      elif [[ "${words[2]}" == style ]]; then
+        _values 'style' full minimal pulse toggle menu
+      elif [[ "${words[2]}" == mode ]]; then
+        _values 'mode' auto always hidden
+      elif [[ "${words[2]}" == menu ]]; then
+        _values 'menu' mode style
+      fi ;;
+    ryu-board|ryu-now|ryu-cava)
+      _arguments '1:command:(toggle on off status)' ;;
+    ryu-status)
+      if (( CURRENT == 2 )); then
+        _values 'command' dnd night layout
+      elif [[ "${words[2]}" == dnd ]]; then
+        _values 'action' toggle
+      elif [[ "${words[2]}" == night ]]; then
+        _values 'action' toggle on off
+      elif [[ "${words[2]}" == layout ]]; then
+        _values 'action' cycle
+      fi ;;
+    ryu-shader)
+      _arguments '1:mode:(off paper crt grain bloom e-ink next menu status)' ;;
+    ryu-theme)
+      if (( CURRENT == 2 )); then
+        _ryu_themes
+        _values 'option' --retint-if-wall
+      elif [[ "${words[2]}" == wall ]]; then
+        if (( CURRENT == 3 )); then
+          _values 'option' --full
+        elif [[ "${words[3]}" == --full ]]; then
+          _values 'scheme' dark light
+        fi
+      fi ;;
+    ryu-profile)
+      if (( CURRENT == 2 )); then
+        _values 'command' apply save show current next delete menu list
+        _ryu_profiles
+      elif [[ "${words[2]}" == (apply|show|delete) ]]; then
+        _ryu_profiles
+      fi ;;
+    ryu-schedule)
+      if (( CURRENT == 2 )); then
+        _values 'command' on off apply tick set start stop restart menu status
+      elif [[ "${words[2]}" == on ]]; then
+        _ryu_themes
+      elif [[ "${words[2]}" == set ]]; then
+        if (( CURRENT == 3 )); then
+          _values 'key' day night day-profile night-profile day-time night-time mode lat lon enabled
+        else
+          case "${words[3]}" in
+            day|night) _ryu_themes; _values 'value' off ;;
+            day-profile|night-profile) _values 'value' work focus night off ;;
+            mode) _values 'value' times solar ;;
+          esac
+        fi
+      fi ;;
+    ryu-wall)
+      if (( CURRENT == 2 )); then
+        _values 'option' --grid --sort --random --next --prev --auto --auto-menu --fav --favorites --favorite --restore --undo --history --cache --current --set --sync-palette
+      else
+        case "${words[2]}" in
+          --sort) _values 'sort' compat name ;;
+          --auto) _values 'interval' off 5 10 15 30 60 120 240 ;;
+          --sync-palette) _values 'scheme' dark light ;;
+          --favorite|--set) _files ;;
+        esac
+      fi ;;
+    ryu-snapshot)
+      if (( CURRENT == 2 )); then
+        _values 'command' create list restore diff prune delete undo
+      else
+        case "${words[2]}" in
+          restore)
+            if (( CURRENT == 3 )); then
+              _values 'option' --only
+              _ryu_snapshots
+            elif [[ "${words[3]}" == --only ]]; then
+              _files
+            else
+              _ryu_snapshots
+            fi ;;
+          delete|diff|prune)
+            _ryu_snapshots ;;
+        esac
+      fi ;;
+    ryu-doctor)
+      _arguments '--fix' '--json' '--summary' ;;
+    ryu-qylock)
+      if (( CURRENT == 2 )); then
+        _values 'command' setup pick use list opt font fonts sddm sddm-remove backend update status
+      elif [[ "${words[2]}" == backend ]]; then
+        _values 'backend' qylock hyprlock
+      fi ;;
+    ryu-sddm)
+      _arguments '1:command:(preview install remove)' ;;
+    ryu-splash)
+      _arguments '1:command:(build preview install remove status)' ;;
+    ryu-saver)
+      if (( CURRENT == 2 )); then
+        _values 'command' start scene stop list status current idle
+      else
+        case "${words[2]}" in
+          start|scene) _values 'scene' auto clock album cava matrix countdown palette-show ;;
+        esac
+      fi ;;
+    ryu-waifu)
+      if (( CURRENT == 2 )); then
+        _values 'option' --pick --random --fetch --generate --gen --set --list --current --preview
+      elif [[ "${words[2]}" == --set ]]; then
+        _files
+      fi ;;
+    ryu-shot)
+      _arguments '1:preview:(desktop launcher wallpaper lock board pulse picker)' '2:delay:' ;;
+    ryu-weather)
+      _arguments '--refresh' ;;
+    ryu-palette)
+      if (( CURRENT == 2 )); then
+        _files
+      else
+        _values 'scheme' dark light
+      fi ;;
+    ryu-media)
+      _arguments '--compact' '-c' ;;
+    ryu-bench)
+      _arguments '--save' ;;
+    ryu-osd)
+      if (( CURRENT == 2 )); then
+        _values 'target' vol mic bright
+      else
+        _values 'action' up down mute
+      fi ;;
+    *)
+      _values 'option' --help ;;
+  esac
+}
+
+_ryu "$@"

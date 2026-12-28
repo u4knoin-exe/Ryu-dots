@@ -65,6 +65,30 @@ deploy_tree "$REPO/config" "$CONF"
 deploy_tree "$REPO/home"   "$HOME"
 deploy_tree "$REPO/bin"    "$HOME/.local/bin"
 
+# shell completions for every ryu-* command (bash, zsh, fish)
+if [ -d "$REPO/completions" ]; then
+  COMP_BASH="$HOME/.local/share/bash-completion/completions"
+  COMP_SHARE="$HOME/.local/share/ryu/completions"
+  COMP_ZSH="$HOME/.local/share/zsh/site-functions"
+  COMP_FISH="$CONF/fish/completions"
+  ensure_dir "$COMP_BASH"
+  ensure_dir "$COMP_SHARE"
+  ensure_dir "$COMP_ZSH"
+  ensure_dir "$COMP_FISH"
+  ln -sfn "$REPO/completions/ryu.bash" "$COMP_SHARE/ryu.bash"
+  ln -sfn "$REPO/completions/_ryu" "$COMP_ZSH/_ryu"
+  ln -sfn "$REPO/completions/ryu.fish" "$COMP_FISH/ryu.fish"
+  for cmd in "$REPO"/bin/ryu-*; do
+    [ -e "$cmd" ] || continue
+    name="${cmd##*/}"
+    ln -sfn "$REPO/completions/ryu.bash" "$COMP_BASH/$name"
+    ln -sfn "$REPO/completions/ryu.fish" "$COMP_FISH/$name.fish"
+  done
+  if [ -f "$HOME/.zshrc" ] && ! grep -q 'ryu completions' "$HOME/.zshrc" 2>/dev/null; then
+    printf '\n# ryu completions\nfpath=("%s" $fpath)\nautoload -Uz compinit && compinit -C\n' "$COMP_ZSH" >> "$HOME/.zshrc"
+  fi
+fi
+
 # waifu fastfetch logo: seed the active-logo cache with the bundled default once
 waifu_cache="$HOME/.cache/ryu/waifu"
 if [ ! -f "$waifu_cache/current.png" ]; then
