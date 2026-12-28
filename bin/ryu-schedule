@@ -1,0 +1,372 @@
+#!/usr/bin/env bash
+# ryu-schedule: automatic day/night palette schedule (fixed times or sunrise/sunset).
+#   ryu-schedule                    show status
+#   ryu-schedule on [day] [night]   enable and switch now (defaults: light, amoled)
+#   ryu-schedule off                disable and stop the background daemon
+#   ryu-schedule apply              force the palette for the current period now
+#   ryu-schedule tick               switch only when the period changed (daemon step)
+#   ryu-schedule set <key> <value>  day | night | day-time | night-time | mode times|solar | lat | lon
+#   ryu-schedule start|stop|restart the background daemon (started at login)
+#   ryu-schedule menu               rofi menu for the common settings
+# Config: ~/.config/ryu/schedule.conf (captured by ryu-snapshot). Scheduled switches
+# do not create snapshots, so manual snapshots are never pruned by the schedule.
+set -u
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+REPO="$(cd "$(dirname "$SELF")/.." && pwd)"
+BIN="$REPO/bin"
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}"
+CFG="$CONF/ryu/schedule.conf"
+STATE="$HOME/.cache/ryu/schedule.state"
+PIDF="${XDG_RUNTIME_DIR:-/tmp}/ryu-schedule.pid"
+PAL_FILE="$REPO/theme/palette.env"
+
+enabled=0; mode="times"; day_palette=light; night_palette=amoled
+day_time="07:00"; night_time="21:00"; lat=""; lon=""
+
+usage() { sed -n '2,13p' "$SELF" | sed 's/^# \{0,1\}//'; }
+
+load_cfg() {
+  enabled=0; mode="times"; day_palette=light; night_palette=amoled
+  day_time="07:00"; night_time="21:00"; lat=""; lon=""
+  [ -r "$CFG" ] || return 0
+  local k v
+  while IFS='=' read -r k v || [ -n "$k" ]; do
+    v="${v%$'\r'}"
+    case "$k" in
+      enabled)       enabled="$v" ;;
+      mode)          mode="$v" ;;
+      day_palette)   day_palette="$v" ;;
+      night_palette) night_palette="$v" ;;
+      day_time)      day_time="$v" ;;
+      night_time)    night_time="$v" ;;
+      lat)           lat="$v" ;;
+      lon)           lon="$v" ;;
+    esac
+  done < "$CFG"
+  [ "$enabled" = 1 ] || enabled=0
+  case "$mode" in times|solar) ;; *) mode="times" ;; esac
+}
+
+save_cfg() {
+  mkdir -p "${CFG%/*}" || return 1
+  local tmp="$CFG.tmp.$$"
+  {
+    printf 'enabled=%s\n' "$enabled"
+    printf 'mode=%s\n' "$mode"
+    printf 'day_palette=%s\n' "$day_palette"
+    printf 'night_palette=%s\n' "$night_palette"
+    printf 'day_time=%s\n' "$day_time"
+    printf 'night_time=%s\n' "$night_time"
+    printf 'lat=%s\n' "$lat"
+    printf 'lon=%s\n' "$lon"
+  } > "$tmp" && mv -f "$tmp" "$CFG"
+}
+
+valid_palette() {
+  case "${1:-}" in
+    wall|wall_full) return 0 ;;
+    ''|*[!A-Za-z0-9._-]*|.*) return 1 ;;
+  esac
+  [ -f "$REPO/theme/palettes/$1.env" ]
+}
+
+valid_time() {
+  [[ "${1:-}" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]]
+}
+
+is_num() {
+  printf '%s' "${1:-}" | grep -Eq '^-?[0-9]+([.][0-9]+)?$'
+}
+
+current_palette() {
+  local t
+  t="$(sed -n 's/^theme=//p' "$PAL_FILE" 2>/dev/null | head -1)"
+  printf '%s\n' "${t:-mono}"
+}
+
+hm_min() {
+  local h="${1%%:*}" m="${1##*:}"
+  printf '%s\n' "$((10#$h * 60 + 10#$m))"
+}
+
+sun_times() {
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 - "$lat" "$lon" <<'PY'
+import datetime
+import math
+import sys
+
+try:
+    lat = float(sys.argv[1])
+    lon = float(sys.argv[2])
+except (ValueError, IndexError):
+    sys.exit(1)
+
+today = datetime.date.today()
+n = today.timetuple().tm_yday
+lng_hour = lon / 15.0
+
+def event(sunrise):
+    t = n + ((6.0 if sunrise else 18.0) - lng_hour) / 24.0
+    m = 0.9856 * t - 3.289
+    l = m + 1.916 * math.sin(math.radians(m)) + 0.020 * math.sin(math.radians(2 * m)) + 282.634
+    l %= 360.0
+    ra = math.degrees(math.atan(0.91764 * math.tan(math.radians(l)))) % 360.0
+    lquad = math.floor(l / 90.0) * 90.0
+    raquad = math.floor(ra / 90.0) * 90.0
+    ra = (ra + (lquad - raquad)) / 15.0
+    sindec = 0.39782 * math.sin(math.radians(l))
+    cosdec = math.cos(math.asin(sindec))
+    cosh = (math.cos(math.radians(90.833)) - sindec * math.sin(math.radians(lat))) / (cosdec * math.cos(math.radians(lat)))
+    if cosh > 1.0 or cosh < -1.0:
+        return None
+    h = (360.0 - math.degrees(math.acos(cosh))) if sunrise else math.degrees(math.acos(cosh))
+    h /= 15.0
+    local_t = (h + ra - 0.06571 * t - 6.622 - lng_hour) % 24.0
+    offset = datetime.datetime.now().astimezone().utcoffset()
+    off_h = offset.total_seconds() / 3600.0 if offset else 0.0
+    local_t = (local_t + off_h) % 24.0
+    mins = int(round(local_t * 60.0)) % 1440
+    return f"{mins // 60:02d}:{mins % 60:02d}"
+
+rise = event(True)
+sett = event(False)
+if not rise or not sett:
+    sys.exit(1)
+print(rise, sett)
+PY
+}
+
+period_times() {
+  local ds="$day_time" ns="$night_time" now_min dmin nmin st sr ss
+  if [ "$mode" = solar ] && [ -n "$lat" ] && [ -n "$lon" ] && is_num "$lat" && is_num "$lon"; then
+    if st="$(sun_times 2>/dev/null)"; then
+      read -r sr ss <<< "$st"
+      if valid_time "$sr" && valid_time "$ss"; then ds="$sr"; ns="$ss"; fi
+    fi
+  fi
+  now_min=$((10#$(date +%H) * 60 + 10#$(date +%M)))
+  dmin="$(hm_min "$ds")"; nmin="$(hm_min "$ns")"
+  if [ "$dmin" -lt "$nmin" ]; then
+    if [ "$now_min" -ge "$dmin" ] && [ "$now_min" -lt "$nmin" ]; then echo day; else echo night; fi
+  else
+    if [ "$now_min" -ge "$dmin" ] || [ "$now_min" -lt "$nmin" ]; then echo day; else echo night; fi
+  fi
+}
+
+effective_times() {
+  local ds="$day_time" ns="$night_time" st sr ss
+  if [ "$mode" = solar ] && [ -n "$lat" ] && [ -n "$lon" ] && is_num "$lat" && is_num "$lon"; then
+    if st="$(sun_times 2>/dev/null)"; then
+      read -r sr ss <<< "$st"
+      if valid_time "$sr" && valid_time "$ss"; then ds="$sr"; ns="$ss"; fi
+    fi
+  fi
+  printf '%s %s\n' "$ds" "$ns"
+}
+
+daemon_running() {
+  [ -f "$PIDF" ] || return 1
+  local pid
+  pid="$(head -1 "$PIDF" 2>/dev/null || true)"
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+tick() {
+  local force="${1:-0}" period target cur per
+  load_cfg
+  [ "$enabled" = 1 ] || return 0
+  period="$(period_times)"
+  per=""
+  [ -f "$STATE" ] && per="$(sed -n 's/^period=//p' "$STATE" 2>/dev/null | head -1)"
+  if [ "$force" != 1 ] && [ "$per" = "$period" ]; then
+    return 0
+  fi
+  if [ "$period" = day ]; then target="$day_palette"; else target="$night_palette"; fi
+  cur="$(current_palette)"
+  if [ "$cur" != "$target" ]; then
+    if [ -x "$BIN/ryu-theme" ]; then
+      RYU_THEME_NO_SNAPSHOT=1 "$BIN/ryu-theme" "$target" >/dev/null 2>&1 || {
+        echo "ryu-schedule: failed to switch palette to $target" >&2
+        return 1
+      }
+    fi
+    if [ "${RYU_NO_NOTIFY:-0}" != 1 ] && command -v notify-send >/dev/null 2>&1; then
+      notify-send "palette schedule" "$period · $target" >/dev/null 2>&1 || true
+    fi
+  fi
+  mkdir -p "${STATE%/*}" 2>/dev/null || true
+  printf 'period=%s\ndate=%s\npalette=%s\n' "$period" "$(date +%F)" "$target" > "$STATE.tmp.$$" \
+    && mv -f "$STATE.tmp.$$" "$STATE"
+  printf 'schedule: %s · %s\n' "$period" "$target"
+}
+
+stop_daemon() {
+  if [ -f "$PIDF" ]; then
+    local pid
+    pid="$(head -1 "$PIDF" 2>/dev/null || true)"
+    if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi
+    rm -f "$PIDF"
+  fi
+}
+
+start_daemon() {
+  load_cfg
+  [ "$enabled" = 1 ] || { echo "ryu-schedule: schedule is off (run ryu-schedule on)" >&2; return 1; }
+  if daemon_running; then return 0; fi
+  mkdir -p "${PIDF%/*}" 2>/dev/null || true
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "$SELF" daemon >/dev/null 2>&1 &
+  else
+    "$SELF" daemon >/dev/null 2>&1 &
+  fi
+  return 0
+}
+
+daemon_loop() {
+  mkdir -p "${PIDF%/*}" 2>/dev/null || true
+  printf '%s\n' "$$" > "$PIDF"
+  trap 'rm -f "$PIDF"' EXIT INT TERM
+  while :; do
+    load_cfg
+    [ "$enabled" = 1 ] || break
+    tick 0 >/dev/null 2>&1 || true
+    sleep "${RYU_SCHEDULE_INTERVAL:-60}"
+  done
+  rm -f "$PIDF"
+}
+
+status() {
+  local period ds ns cur st sr ss eff="$day_time $night_time"
+  load_cfg
+  if [ "$mode" = solar ] && [ -n "$lat" ] && [ -n "$lon" ] && is_num "$lat" && is_num "$lon"; then
+    st="$(sun_times 2>/dev/null || true)"
+    if [ -n "$st" ]; then read -r sr ss <<< "$st"; [ -n "${sr:-}" ] && eff="$sr $ss"; fi
+  fi
+  read -r ds ns <<< "$eff"
+  if [ "$enabled" = 1 ]; then period="$(period_times)"; else period=off; fi
+  cur="$(current_palette)"
+  printf 'enabled=%s\n' "$( [ "$enabled" = 1 ] && echo yes || echo no )"
+  printf 'mode=%s\n' "$mode"
+  printf 'day_palette=%s\n' "$day_palette"
+  printf 'night_palette=%s\n' "$night_palette"
+  printf 'day_time=%s\n' "${ds:-$day_time}"
+  printf 'night_time=%s\n' "${ns:-$night_time}"
+  printf 'period=%s\n' "$period"
+  printf 'theme=%s\n' "$cur"
+  if daemon_running; then printf 'daemon=running\n'; else printf 'daemon=stopped\n'; fi
+  if [ "$mode" = solar ] && [ -n "$lat" ] && [ -n "$lon" ]; then
+    printf 'solar=%s,%s\n' "$lat" "$lon"
+  fi
+}
+
+set_value() {
+  local key="${1:-}" val="${2:-}"
+  load_cfg
+  case "$key" in
+    day|day-palette|day_palette)
+      valid_palette "$val" || { echo "ryu-schedule: no such palette: $val" >&2; return 1; }
+      day_palette="$val" ;;
+    night|night-palette|night_palette)
+      valid_palette "$val" || { echo "ryu-schedule: no such palette: $val" >&2; return 1; }
+      night_palette="$val" ;;
+    day-time|day_time|daytime)
+      valid_time "$val" || { echo "ryu-schedule: time must be HH:MM" >&2; return 1; }
+      day_time="$val" ;;
+    night-time|night_time|nighttime)
+      valid_time "$val" || { echo "ryu-schedule: time must be HH:MM" >&2; return 1; }
+      night_time="$val" ;;
+    mode)
+      case "$val" in times|solar) ;; *) echo "ryu-schedule: mode must be times or solar" >&2; return 1 ;; esac
+      mode="$val" ;;
+    lat)
+      is_num "$val" && awk -v x="$val" 'BEGIN { exit !(x >= -90 && x <= 90) }' || { echo "ryu-schedule: lat must be -90..90" >&2; return 1; }
+      lat="$val" ;;
+    lon)
+      is_num "$val" && awk -v x="$val" 'BEGIN { exit !(x >= -180 && x <= 180) }' || { echo "ryu-schedule: lon must be -180..180" >&2; return 1; }
+      lon="$val" ;;
+    *)
+      echo "ryu-schedule: unknown setting: $key" >&2; return 2 ;;
+  esac
+  save_cfg || return 1
+  rm -f "$STATE"
+  if [ "$enabled" = 1 ]; then tick 0 >/dev/null 2>&1 || true; fi
+  printf 'schedule: %s=%s\n' "$key" "$val"
+}
+
+menu() {
+  local pick row opts cur key
+  load_cfg
+  if ! command -v rofi >/dev/null 2>&1 || [ -z "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
+    status
+    return 0
+  fi
+  cur="$(current_palette)"
+  if [ "$enabled" = 1 ]; then
+    opts=$'●  schedule on — turn off\n'"○  apply current period now"$'\n'
+  else
+    opts=$'○  schedule off — turn on\n'
+  fi
+  opts+="day palette · $day_palette"$'\n'"night palette · $night_palette"$'\n'
+  opts+="day starts · $day_time"$'\n'"night starts · $night_time"$'\n'
+  opts+="mode · $mode"
+  pick="$(printf '%s\n' "$opts" | rofi -dmenu -i -no-custom -theme "$HOME/.config/rofi/ryu.rasi" -p "palette schedule")" || return 0
+  row="$pick"
+  case "$row" in
+    *"turn off"*)
+      load_cfg; enabled=0; save_cfg; rm -f "$STATE"; stop_daemon ;;
+    *"turn on"*)
+      load_cfg; enabled=1; save_cfg; rm -f "$STATE"; tick 0 || true; start_daemon ;;
+    *"apply current"*) tick 1 ;;
+    "day palette"*|"night palette"*)
+      key="day"; case "$row" in night*) key="night" ;; esac
+      pick="$(for f in "$REPO"/theme/palettes/*.env; do [ -f "$f" ] && basename "$f" .env; done \
+        | rofi -dmenu -i -no-custom -theme "$HOME/.config/rofi/ryu.rasi" -p "palette")" || return 0
+      [ -n "$pick" ] && set_value "$key" "$pick"
+      ;;
+    "day starts"*|"night starts"*)
+      key="day-time"; case "$row" in night*) key="night-time" ;; esac
+      pick="$(printf '\n' | rofi -dmenu -no-custom -theme "$HOME/.config/rofi/ryu.rasi" -p "HH:MM" -filter "$day_time")" || return 0
+      pick="${pick%%$'\n'*}"
+      [ -n "$pick" ] && set_value "$key" "$pick"
+      ;;
+    mode*)
+      pick="$(printf 'times\nsolar\n' | rofi -dmenu -i -no-custom -theme "$HOME/.config/rofi/ryu.rasi" -p "schedule mode")" || return 0
+      [ -n "$pick" ] && set_value mode "$pick"
+      ;;
+  esac
+}
+
+case "${1:-status}" in
+  ''|status)  status ;;
+  on)
+    load_cfg
+    if [ -n "${2:-}" ]; then
+      valid_palette "$2" || { echo "ryu-schedule: no such palette: $2" >&2; exit 1; }
+      day_palette="$2"
+    fi
+    if [ -n "${3:-}" ]; then
+      valid_palette "$3" || { echo "ryu-schedule: no such palette: $3" >&2; exit 1; }
+      night_palette="$3"
+    fi
+    enabled=1; save_cfg || exit 1
+    rm -f "$STATE"
+    tick 0 || true
+    start_daemon || true
+    ;;
+  off)
+    load_cfg; enabled=0; save_cfg || exit 1
+    rm -f "$STATE"; stop_daemon
+    echo "schedule: off"
+    ;;
+  apply)  tick 1 ;;
+  tick)   tick 0 ;;
+  set)    set_value "${2:-}" "${3:-}" ;;
+  start)  start_daemon ;;
+  stop)   stop_daemon; echo "schedule daemon stopped" ;;
+  restart) stop_daemon; start_daemon ;;
+  daemon) daemon_loop ;;
+  menu)   menu ;;
+  -h|--help|help) usage ;;
+  *) echo "ryu-schedule: unknown command: $1" >&2; usage >&2; exit 2 ;;
+esac

@@ -15,6 +15,7 @@ palval() { sed -n "s/^$2=//p" "$1" | head -1; }
 
 # snapshot the current config before a palette change (best effort; undo with ryu-snapshot undo)
 snapshot() {
+  [ "${RYU_THEME_NO_SNAPSHOT:-0}" = 1 ] && return 0
   [ -x "$REPO/bin/ryu-snapshot" ] || return 0
   "$REPO/bin/ryu-snapshot" theme >/dev/null 2>&1 || true
 }

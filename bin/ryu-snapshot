@@ -4,6 +4,9 @@
 #   ryu-snapshot create [label]      save a snapshot with a custom label
 #   ryu-snapshot list                list saved snapshots (newest first, * = latest)
 #   ryu-snapshot restore [id|latest] restore a snapshot (default: latest)
+#   ryu-snapshot restore --only <path> [id|latest]  restore one file or folder
+#   ryu-snapshot diff <a> <b>        compare two snapshots (files + palette keys)
+#   ryu-snapshot delete <id>         remove one snapshot
 #   ryu-snapshot undo                restore the latest snapshot
 # Snapshots live in ~/.cache/ryu/snapshots (override RYU_SNAPSHOT_DIR); the newest
 # RYU_SNAPSHOT_KEEP (default 10) are kept. User notes and focus stats are never
@@ -206,6 +209,191 @@ restore_snapshot() {
   return 0
 }
 
+extract_snapshot() {
+  local name tmp
+  name="$(resolve_snapshot "$1")" || return 1
+  [ -f "$SNAP_DIR/$name" ] || return 1
+  tmp="$(mktemp -d)" || return 1
+  if ! tar -xzf "$SNAP_DIR/$name" -C "$tmp" 2>/dev/null; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  printf '%s\n' "$tmp"
+}
+
+diff_snapshots() {
+  local a="${1:-}" b="${2:-latest}" name_a name_b ta tb rc
+  [ -n "$a" ] || { echo "usage: ryu-snapshot diff <a> <b>" >&2; return 2; }
+  name_a="$(resolve_snapshot "$a")" || { echo "ryu-snapshot: no snapshot matches '$a'" >&2; return 1; }
+  name_b="$(resolve_snapshot "$b")" || { echo "ryu-snapshot: no snapshot matches '$b'" >&2; return 1; }
+  ta="$(extract_snapshot "$name_a")" || { echo "ryu-snapshot: cannot read $name_a" >&2; return 1; }
+  tb="$(extract_snapshot "$name_b")" || { rm -rf "$ta"; echo "ryu-snapshot: cannot read $name_b" >&2; return 1; }
+  python3 - "$ta" "$tb" "$name_a" "$name_b" <<'PY'
+import os
+import sys
+
+root_a, root_b, name_a, name_b = sys.argv[1:5]
+
+def walk(root):
+    out = {}
+    if not os.path.isdir(root):
+        return out
+    for base, dirs, files in os.walk(root, followlinks=False):
+        dirs.sort()
+        for f in sorted(files):
+            p = os.path.join(base, f)
+            rel = os.path.relpath(p, root).replace(os.sep, "/")
+            try:
+                if os.path.islink(p):
+                    out[rel] = ("link", os.readlink(p))
+                else:
+                    with open(p, "rb") as fh:
+                        out[rel] = ("file", fh.read())
+            except OSError:
+                out[rel] = ("error", b"")
+        for d in list(dirs):
+            p = os.path.join(base, d)
+            if os.path.islink(p):
+                rel = os.path.relpath(p, root).replace(os.sep, "/")
+                try:
+                    out[rel] = ("link", os.readlink(p))
+                except OSError:
+                    pass
+                dirs.remove(d)
+    return out
+
+a = walk(root_a)
+b = walk(root_b)
+print(f"snapshot diff: {name_a} -> {name_b}")
+
+def parse_env(data):
+    out = {}
+    for line in data.decode("utf-8", "replace").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        out[k.strip()] = v.strip()
+    return out
+
+pa = parse_env(a.get("repo/theme/palette.env", ("", b""))[1])
+pb = parse_env(b.get("repo/theme/palette.env", ("", b""))[1])
+pkeys = sorted(set(pa) | set(pb))
+pchanges = []
+for k in pkeys:
+    if pa.get(k) != pb.get(k):
+        pchanges.append((k, pa.get(k), pb.get(k)))
+if pchanges:
+    print("palette keys:")
+    for k, va, vb in pchanges:
+        if va is None:
+            print(f"  + {k}={vb}")
+        elif vb is None:
+            print(f"  - {k}={va}")
+        else:
+            print(f"  ~ {k}: {va} -> {vb}")
+else:
+    print("palette keys: no changes")
+
+changes = []
+for rel in sorted(set(a) | set(b)):
+    if rel == "repo/theme/palette.env":
+        continue
+    ka = a.get(rel)
+    kb = b.get(rel)
+    if ka is None:
+        changes.append(("added", rel))
+    elif kb is None:
+        changes.append(("removed", rel))
+    elif ka != kb:
+        changes.append(("changed", rel))
+if changes:
+    print(f"files ({len(changes)}):")
+    for status, rel in changes:
+        disp = rel[5:] if rel.startswith(("home/", "repo/")) else rel
+        print(f"  {status:<7} {disp}")
+else:
+    print("files: no changes")
+if not pchanges and not changes:
+    print("snapshots are identical")
+PY
+  rc=$?
+  rm -rf "$ta" "$tb"
+  return "$rc"
+}
+
+restore_only() {
+  local raw="$1" arg="${2:-latest}" prefix="home" rel name tmp src dest pre=""
+  rel="$raw"
+  case "$rel" in
+    home/*) rel="${rel#home/}" ;;
+    repo/*) prefix="repo"; rel="${rel#repo/}" ;;
+    theme/*) prefix="repo" ;;
+    .config/*|.local/share/*) prefix="home" ;;
+    *) echo "ryu-snapshot: --only expects a path like .config/ryu/bar.style or theme/palette.env" >&2; return 2 ;;
+  esac
+  case "/$rel/" in
+    */../*) echo "ryu-snapshot: refusing path with ..: $raw" >&2; return 2 ;;
+  esac
+  case "$rel" in
+    /*) echo "ryu-snapshot: refusing absolute path: $raw" >&2; return 2 ;;
+  esac
+  if [ "$prefix" = "repo" ]; then
+    case "$rel" in
+      theme/*) ;;
+      *) echo "ryu-snapshot: only repo theme files can be restored selectively: $raw" >&2; return 2 ;;
+    esac
+  fi
+  name="$(resolve_snapshot "$arg")" || { echo "ryu-snapshot: no snapshot matches '$arg'" >&2; return 1; }
+  tmp="$(extract_snapshot "$name")" || { echo "ryu-snapshot: cannot read $name" >&2; return 1; }
+  src="$tmp/$prefix/$rel"
+  if [ ! -e "$src" ] && [ ! -L "$src" ]; then
+    rm -rf "$tmp"
+    echo "ryu-snapshot: $rel is not in $name" >&2
+    return 1
+  fi
+  if [ "$prefix" = "repo" ]; then
+    dest="$REPO/$rel"
+  else
+    dest="$(home_target "$rel")"
+  fi
+  pre="$(create_snapshot pre-restore 0 2>/dev/null)" || pre=""
+  if [ "$rel" = ".local/share/ryu" ] && [ -d "$src" ]; then
+    mkdir -p "$dest"
+    (cd "$src" && tar -cf - --exclude='board-notes*.txt' --exclude='board-stats.json' .) \
+      | (cd "$dest" && tar -xf -) || true
+  else
+    rm -rf "$dest"
+    mkdir -p "${dest%/*}"
+    cp -a "$src" "$dest" || { rm -rf "$tmp"; echo "ryu-snapshot: failed to restore $rel" >&2; return 1; }
+  fi
+  rm -rf "$tmp"
+  if [ -x "$REPO/theme/apply.sh" ]; then
+    "$REPO/theme/apply.sh" >/dev/null 2>&1 || true
+  fi
+  echo "restored $rel from $name"
+  [ -n "$pre" ] && echo "previous state saved: $(basename "$pre")"
+  return 0
+}
+
+delete_snapshot() {
+  local arg="${1:-}" name latest nxt
+  [ -n "$arg" ] || { echo "usage: ryu-snapshot delete <id>" >&2; return 2; }
+  name="$(resolve_snapshot "$arg")" || { echo "ryu-snapshot: no snapshot matches '$arg'" >&2; return 1; }
+  latest=""
+  [ -f "$SNAP_DIR/latest" ] && latest="$(head -1 "$SNAP_DIR/latest")"
+  rm -f "$SNAP_DIR/$name" || { echo "ryu-snapshot: could not delete $name" >&2; return 1; }
+  if [ "$name" = "$latest" ]; then
+    nxt="$(ls -1t "$SNAP_DIR"/snap-*.tar.gz 2>/dev/null | head -1)"
+    if [ -n "$nxt" ]; then
+      basename "$nxt" > "$SNAP_DIR/latest"
+    else
+      rm -f "$SNAP_DIR/latest"
+    fi
+  fi
+  echo "deleted $name"
+}
+
 cmd="${1:-create}"
 case "$cmd" in
   create)
@@ -230,14 +418,37 @@ case "$cmd" in
     if [ "$cmd" = undo ]; then
       restore_snapshot latest
     else
-      restore_snapshot "${2:-latest}"
+      only="" arg=""
+      shift
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          --only)
+            only="${2:-}"
+            [ -n "$only" ] || { echo "ryu-snapshot: --only needs a path" >&2; exit 2; }
+            shift 2 ;;
+          --only=*) only="${1#--only=}"; shift ;;
+          -*) echo "ryu-snapshot: unknown option $1" >&2; exit 2 ;;
+          *) arg="$1"; shift ;;
+        esac
+      done
+      if [ -n "$only" ]; then
+        restore_only "$only" "${arg:-latest}"
+      else
+        restore_snapshot "${arg:-latest}"
+      fi
     fi
     ;;
+  diff)
+    diff_snapshots "${2:-}" "${3:-latest}"
+    ;;
+  delete|rm|remove)
+    delete_snapshot "${2:-}"
+    ;;
   -h|--help|help)
-    sed -n '2,12p' "$(readlink -f "${BASH_SOURCE[0]}")" | sed 's/^# \{0,1\}//'
+    sed -n '2,16p' "$(readlink -f "${BASH_SOURCE[0]}")" | sed 's/^# \{0,1\}//'
     ;;
   *)
-    echo "usage: ryu-snapshot [create [label] | list | restore [id|latest] | undo]" >&2
+    echo "usage: ryu-snapshot [create [label] | list | restore [--only <path>] [id|latest] | diff <a> <b> | delete <id> | undo]" >&2
     exit 2
     ;;
 esac

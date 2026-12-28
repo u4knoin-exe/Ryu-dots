@@ -192,6 +192,46 @@ def clip_ansi(text: str, width: int) -> str:
     return "".join(out) + RESET
 
 
+def slice_ansi(text: str, start: int, end: int) -> str:
+    """Return the visible columns [start, end) of an ANSI-styled string."""
+    if end <= start or not text:
+        return ""
+    out: list[str] = []
+    col = 0
+    started = False
+    active = ""
+    pos = 0
+    for m in ANSI_RE.finditer(text):
+        plain = text[pos:m.start()]
+        for ch in plain:
+            w = char_width(ch)
+            if start <= col and col + w <= end:
+                if not started:
+                    out.append(active)
+                    started = True
+                out.append(ch)
+            col += w
+        seq = m.group(0)
+        if seq in (RESET, ESC + "[0m", ESC + "[m"):
+            active = ""
+        else:
+            active += seq
+        if started:
+            out.append(seq)
+        pos = m.end()
+    for ch in text[pos:]:
+        w = char_width(ch)
+        if start <= col and col + w <= end:
+            if not started:
+                out.append(active)
+                started = True
+            out.append(ch)
+        col += w
+    if started and active:
+        out.append(RESET)
+    return "".join(out)
+
+
 def pad_ansi(text: str, width: int, align: str = "left") -> str:
     visible = vis_len(text)
     if visible > width:
@@ -418,6 +458,35 @@ class Frame:
         span = [color] * (c1 - c0 + 1)
         for r in range(r0, r1 + 1):
             self.cell_bg[r - 1][c0 - 1:c1] = span
+
+    def erase_rect(self, row: int, col: int, w: int, h: int) -> None:
+        """Remove existing text in a cell rectangle so an opaque overlay can draw over it."""
+        if w <= 0 or h <= 0:
+            return
+        r0, r1 = max(1, row), min(self.h, row + h - 1)
+        c0, c1 = max(1, col), min(self.w, col + w - 1)
+        if c0 > c1 or r0 > r1:
+            return
+        for r in range(r0 - 1, r1):
+            kept: list[tuple[int, str]] = []
+            for start, text in self.parts[r]:
+                tlen = vis_len(text)
+                if tlen <= 0:
+                    continue
+                tend = start + tlen - 1
+                if tend < c0 or start > c1:
+                    kept.append((start, text))
+                    continue
+                if start < c0:
+                    left = slice_ansi(text, 0, c0 - start)
+                    if vis_len(left) > 0:
+                        kept.append((start, left))
+                if tend > c1:
+                    off = c1 + 1 - start
+                    right = slice_ansi(text, off, tlen)
+                    if vis_len(right) > 0:
+                        kept.append((c1 + 1, right))
+            self.parts[r] = kept
 
     def put(self, row: int, col: int, text: str, width: int | None = None) -> None:
         if row < 1 or row > self.h or col < 1 or col > self.w or not text:

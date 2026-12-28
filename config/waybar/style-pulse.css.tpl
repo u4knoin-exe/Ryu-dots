@@ -104,7 +104,27 @@ window#waybar {
   background: alpha(@accent, 0.12);
 }
 
-/* right capsule: live CPU/RAM sparkline, status and tray */
+/* right capsule: weather, keyboard layout, DND/night toggles, CPU/RAM, status and tray */
+#custom-weather, #language, #custom-dnd, #custom-night {
+  min-height: 28px;
+  margin: 6px 1px;
+  padding: 0 8px;
+  border-radius: 11px;
+  font-size: 10pt;
+}
+#custom-weather:hover, #language:hover, #custom-dnd:hover, #custom-night:hover {
+  background: alpha(@accent, 0.13);
+}
+#language {
+  color: @muted;
+  font-weight: 600;
+}
+#custom-dnd.off, #custom-night.off {
+  color: @muted;
+}
+#custom-dnd.on, #custom-night.on {
+  color: @accent;
+}
 #custom-activity {
   min-height: 28px;
   margin: 6px 2px;

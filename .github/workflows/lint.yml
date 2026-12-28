@@ -24,6 +24,12 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_*.py' -v
       - name: snapshot roundtrip
         run: bash tests/test_snapshot.sh
+      - name: shell feature tests
+        run: |
+          bash tests/test_profile_schedule.sh
+          bash tests/test_wall.sh
+          bash tests/test_doctor.sh
+          bash tests/test_bar_extras.sh
   installer-dry-run:
     runs-on: ubuntu-latest
     strategy:

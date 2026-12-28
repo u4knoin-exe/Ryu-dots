@@ -37,7 +37,10 @@ class Board:
         env.update({
             "HOME": str(home), "TERM": "xterm-256color", "COLORTERM": "truecolor",
             "PYTHONDONTWRITEBYTECODE": "1",
+            "RYU_BOARD_NO_SYSTEM": "1",
+            "XDG_RUNTIME_DIR": str(home / ".run"),
         })
+        (home / ".run").mkdir(parents=True, exist_ok=True)
         for key in ("HYPRLAND_INSTANCE_SIGNATURE", "RYU_WEATHER_CITY", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
             env.pop(key, None)
         self.proc = subprocess.Popen(

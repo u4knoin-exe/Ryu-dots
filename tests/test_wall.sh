@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Isolated tests for ryu-wall favorites, slideshow presets and palette sync.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+
+mkdir -p "$T/home" "$T/walls" "$T/repo/bin" "$T/repo/theme" "$T/stubbin" "$T/snaps"
+printf 'fake-a\n' > "$T/walls/alpha.png"
+printf 'fake-b\n' > "$T/walls/beta.png"
+printf 'theme=mono\n' > "$T/repo/theme/palette.env"
+cp "$ROOT/bin/ryu-wall" "$T/repo/bin/ryu-wall"
+cat > "$T/repo/bin/ryu-theme" <<'STUB'
+#!/usr/bin/env bash
+printf 'ryu-theme %s\n' "$*" >> "$HOME/calls.log"
+exit 0
+STUB
+chmod +x "$T/repo/bin/ryu-theme"
+printf '#!/bin/sh\nexit 1\n' > "$T/stubbin/magick"
+chmod +x "$T/stubbin/magick"
+export PATH="$T/stubbin:$PATH"
+unset XDG_CONFIG_HOME WAYLAND_DISPLAY DISPLAY
+
+wall() { HOME="$T/home" WALL_DIR="$T/walls" "$T/repo/bin/ryu-wall" "$@"; }
+
+wall --favorite "$T/walls/alpha.png" | grep -q 'starred alpha.png'
+[ -f "$T/home/.cache/ryu-wall/favorites" ]
+grep -Fxq "$T/walls/alpha.png" "$T/home/.cache/ryu-wall/favorites"
+wall --favorites | grep -Fxq "$T/walls/alpha.png"
+wall --favorite "$T/walls/alpha.png" | grep -q 'unstarred alpha.png'
+[ ! -s "$T/home/.cache/ryu-wall/favorites" ] || ! grep -Fq alpha.png "$T/home/.cache/ryu-wall/favorites"
+! wall --favorite "$T/walls/missing.png" >/dev/null 2>&1
+
+# starred-only cache builds only favorites
+wall --favorite "$T/walls/alpha.png" >/dev/null
+out="$(wall --fav --cache)"
+echo "$out" | grep -q 'thumbnails ready (1 images'
+wall --favorite "$T/walls/alpha.png" >/dev/null
+out="$(wall --fav --cache)"
+echo "$out" | grep -q 'thumbnails ready (0 images'
+! grep -q 'thumbnails ready' <<<"$out"
+
+# slideshow presets / auto state (no display -> status only)
+wall --auto-menu | grep -q '^auto-change: off$'
+wall --auto off | grep -q 'auto-change off'
+[ ! -f "$T/home/.cache/ryu-wall/auto" ]
+
+# palette sync calls ryu-theme wall --full with the chosen scheme
+mkdir -p "$T/home/.cache/ryu-wall"
+printf '%s\n' "$T/walls/alpha.png" > "$T/home/.cache/ryu-wall/current"
+: > "$T/home/calls.log"
+wall --sync-palette dark >/dev/null
+grep -qxF 'ryu-theme wall --full dark' "$T/home/calls.log"
+: > "$T/home/calls.log"
+wall --sync-palette light >/dev/null
+grep -qxF 'ryu-theme wall --full light' "$T/home/calls.log"
+: > "$T/home/calls.log"
+wall --sync-palette >/dev/null
+grep -qxF 'ryu-theme wall --full dark' "$T/home/calls.log"
+rm -f "$T/home/.cache/ryu-wall/current"
+! wall --sync-palette dark >/dev/null 2>&1
+echo "wall favorites/presets/sync OK"

@@ -48,3 +48,51 @@ grep -q 'pre-restore' "$T/list.txt"
 run undo >/dev/null
 grep -q 'theme=mono' "$T/repo/theme/palette.env"
 echo "snapshot roundtrip OK"
+
+# diff, restore --only and delete
+run2() { HOME="$T/home" RYU_SNAPSHOT_DIR="$T/snaps2" "$T/repo/bin/ryu-snapshot" "$@"; }
+printf 'theme=mono\naccent=aaaaaa\n' > "$T/repo/theme/palette.env"
+printf 'oldcity\n' > "$T/home/.config/ryu/weather.city"
+printf 'hypr old\n' > "$T/home/.config/hypr/old.conf"
+rm -f "$T/home/.config/hypr/extra.conf" "$T/repo/theme/palettes/custom-bar.env"
+run2 create base >/dev/null
+printf 'theme=ocean\naccent=cccccc\n' > "$T/repo/theme/palette.env"
+printf 'newcity\n' > "$T/home/.config/ryu/weather.city"
+printf 'hypr new\n' > "$T/home/.config/hypr/old.conf"
+printf 'extra\n' > "$T/home/.config/hypr/extra.conf"
+run2 create changed >/dev/null
+run2 diff base changed > "$T/diff.txt"
+grep -q 'palette keys:' "$T/diff.txt"
+grep -q '~ theme: mono -> ocean' "$T/diff.txt"
+grep -q '~ accent: aaaaaa -> cccccc' "$T/diff.txt"
+grep -q 'changed .config/ryu/weather.city' "$T/diff.txt"
+grep -q 'added   .config/hypr/extra.conf' "$T/diff.txt"
+! grep -q 'repo/theme/palette.env' "$T/diff.txt"
+run2 diff base > "$T/diff2.txt"
+grep -q '~ theme: mono -> ocean' "$T/diff2.txt"
+
+# restore --only touches just the selected file
+printf 'mutated\n' > "$T/home/.config/ryu/weather.city"
+run2 restore --only .config/ryu/weather.city base >/dev/null
+grep -q oldcity "$T/home/.config/ryu/weather.city"
+grep -q 'theme=ocean' "$T/repo/theme/palette.env"
+[ -e "$T/home/.config/hypr/extra.conf" ]
+printf 'mutated2\n' > "$T/home/.config/ryu/weather.city"
+run2 restore --only theme/palette.env base >/dev/null
+grep -q 'theme=mono' "$T/repo/theme/palette.env"
+grep -q mutated2 "$T/home/.config/ryu/weather.city"
+! run2 restore --only ../etc/passwd base >/dev/null 2>&1
+! run2 restore --only /etc/passwd base >/dev/null 2>&1
+! run2 restore --only repo/bin/ryu-snapshot base >/dev/null 2>&1
+! run2 restore --only .config/ryu/missing.txt base >/dev/null 2>&1
+
+# delete removes one snapshot and updates latest when needed
+run3() { HOME="$T/home" RYU_SNAPSHOT_DIR="$T/snaps3" "$T/repo/bin/ryu-snapshot" "$@"; }
+run3 create one >/dev/null
+run3 delete one >/dev/null
+run3 list > "$T/list3.txt"
+grep -q 'no snapshots yet' "$T/list3.txt"
+[ ! -e "$T/snaps3/latest" ]
+! run3 delete nope >/dev/null 2>&1
+[ ! -e "$T/snaps3/latest" ]
+echo "snapshot diff/--only/delete OK"

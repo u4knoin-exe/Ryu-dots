@@ -22,6 +22,8 @@ pgrep -x dunst >/dev/null || setsid dunst >/dev/null 2>&1 &
   systemctl --user start hyprpolkitagent 2>/dev/null
   pgrep -x hypridle >/dev/null || setsid hypridle >/dev/null 2>&1 &
   pgrep -x hyprsunset >/dev/null || setsid hyprsunset >/dev/null 2>&1 &
+  # automatic day/night palette schedule (no-op unless enabled with ryu-schedule on)
+  [ -x "$BIN/ryu-schedule" ] && "$BIN/ryu-schedule" start >/dev/null 2>&1 || true
   # keep a manual night-light toggle across logout/login
   [ -f "${XDG_RUNTIME_DIR:-/tmp}/nightlight-on" ] && hyprctl hyprsunset temperature 3500 >/dev/null 2>&1
   pgrep -f '[w]l-paste --watch cliphist' >/dev/null || setsid wl-paste --watch cliphist store >/dev/null 2>&1 &

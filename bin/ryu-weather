@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# ryu-weather: weather chip for the Pulse bar (condition glyph + temperature).
+# Reads the ryu-board weather cache (~/.cache/ryu/board/weather.json) and
+# refreshes it from wttr.in when missing or older than RYU_WEATHER_MAX_AGE
+# seconds (default 900). Set RYU_WEATHER_NO_FETCH=1 to stay offline.
+set -u
+HYPR_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
+REPO="$(cd "$(dirname "$(readlink -f "$HYPR_CONFIG/animations.lua" 2>/dev/null)")/../.." 2>/dev/null && pwd)" || REPO=""
+PAL="${REPO:+$REPO/theme/palette.env}"
+CACHE="${RYU_WEATHER_CACHE:-$HOME/.cache/ryu/board/weather.json}"
+CITY_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/ryu/weather.city"
+CITY="${RYU_WEATHER_CITY:-}"
+[ -z "$CITY" ] && [ -r "$CITY_FILE" ] && CITY="$(head -1 "$CITY_FILE" 2>/dev/null || true)"
+MAX_AGE="${RYU_WEATHER_MAX_AGE:-900}"
+NO_FETCH="${RYU_WEATHER_NO_FETCH:-0}"
+accent=d4d4d4; fg=e8e8e8; muted=7a7a7a
+if [ -r "$PAL" ]; then
+  while IFS='=' read -r k v; do
+    case "$k" in
+      accent|fg|muted) printf -v "$k" '%s' "$v" ;;
+    esac
+  done < "$PAL"
+fi
+
+python3 - "$CACHE" "$CITY" "$MAX_AGE" "$NO_FETCH" "$accent" "$fg" "$muted" <<'PY'
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.parse
+import xml.sax.saxutils
+
+cache_path, city, max_age_s, no_fetch, accent, fg, muted = sys.argv[1:8]
+try:
+    max_age = float(max_age_s)
+except ValueError:
+    max_age = 900.0
+
+
+def wttr_text(obj):
+    if isinstance(obj, list) and obj and isinstance(obj[0], dict):
+        return str(obj[0].get("value", "")).strip()
+    return ""
+
+
+def load_cache():
+    try:
+        with open(cache_path, encoding="utf-8") as fh:
+            obj = json.load(fh)
+        if isinstance(obj, dict) and isinstance(obj.get("data"), dict):
+            return obj["data"], float(obj.get("at", 0.0))
+    except (OSError, ValueError, TypeError):
+        pass
+    return None, 0.0
+
+
+def fetch():
+    if no_fetch == "1":
+        return None
+    url = ("https://wttr.in/" + urllib.parse.quote(city) + "?format=j1") if city else "https://wttr.in/?format=j1"
+    try:
+        res = subprocess.run(
+            ["curl", "-fsSL", "--max-time", "7", "-A", "ryu-dots/1.0", url],
+            capture_output=True, text=True, timeout=9,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            return None
+        raw = json.loads(res.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    cur = (raw.get("current_condition") or [{}])[0]
+    area = (raw.get("nearest_area") or [{}])[0]
+    data = {
+        "city": wttr_text(area.get("areaName")) or city or "local",
+        "country": wttr_text(area.get("country")),
+        "temp": str(cur.get("temp_C", "?")),
+        "feels": str(cur.get("FeelsLikeC", "?")),
+        "desc": wttr_text(cur.get("weatherDesc")) or "—",
+        "humidity": str(cur.get("humidity", "?")),
+        "wind": str(cur.get("windspeedKmph", "?")),
+        "forecast": [],
+    }
+    try:
+        parent = os.path.dirname(cache_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp = f"{cache_path}.tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"at": time.time(), "data": data}, fh)
+        os.replace(tmp, cache_path)
+    except OSError:
+        pass
+    return data
+
+
+data, at = load_cache()
+if data is None or time.time() - at > max_age:
+    fresh = fetch()
+    if fresh is not None:
+        data = fresh
+if not data:
+    print(json.dumps({"text": "", "tooltip": "weather unavailable", "class": "unavailable"}))
+    sys.exit(0)
+
+desc = str(data.get("desc") or "")
+low = desc.lower()
+glyph = "◌"
+for keys, ch in (
+    (("thunder", "storm", "lightning"), "ϟ"),
+    (("snow", "sleet", "blizzard", "ice"), "❄"),
+    (("rain", "drizzle", "shower"), "☂"),
+    (("fog", "mist", "haze", "smoke", "dust"), "≋"),
+    (("cloud", "overcast"), "☁"),
+    (("sun", "clear", "fair", "sunny"), "☀"),
+):
+    if any(k in low for k in keys):
+        glyph = ch
+        break
+temp = str(data.get("temp", "?"))
+name = str(data.get("city") or city or "local")
+tip = (
+    f"{name}: {desc or '—'}, feels {data.get('feels', '?')}°C · "
+    f"humidity {data.get('humidity', '?')}% · wind {data.get('wind', '?')} km/h"
+)
+text = f"<span foreground='#{accent}'>{glyph}</span> <span foreground='#{fg}'>{temp}°</span>"
+print(json.dumps({
+    "text": text,
+    "tooltip": xml.sax.saxutils.escape(tip),
+    "class": "weather",
+    "markup": True,
+}, ensure_ascii=False))
+PY

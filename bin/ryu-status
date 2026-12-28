@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# ryu-status: Waybar indicators for Do Not Disturb and night light (Pulse bar).
+#   ryu-status dnd [toggle]         print DND JSON or toggle it
+#   ryu-status night [toggle|on|off] print night-light JSON or switch it
+set -u
+MODE="${1:-dnd}"
+ACTION="${2:-}"
+STATE="${XDG_RUNTIME_DIR:-/tmp}/nightlight-on"
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/ryu"
+HYPR_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
+REPO="$(cd "$(dirname "$(readlink -f "$HYPR_CONFIG/animations.lua" 2>/dev/null)")/../.." 2>/dev/null && pwd)" || REPO=""
+PAL="${REPO:+$REPO/theme/palette.env}"
+accent=d4d4d4; muted=7a7a7a
+if [ -r "$PAL" ]; then
+  while IFS='=' read -r k v; do
+    case "$k" in
+      accent|muted) printf -v "$k" '%s' "$v" ;;
+    esac
+  done < "$PAL"
+fi
+no_system() { [ "${RYU_NO_SYSTEM:-0}" = 1 ] || [ "${RYU_BOARD_NO_SYSTEM:-0}" = 1 ]; }
+
+dnd_on() {
+  if ! no_system && command -v dunstctl >/dev/null 2>&1; then
+    case "$(dunstctl is-paused 2>/dev/null)" in
+      true)  return 0 ;;
+      false) return 1 ;;
+    esac
+  fi
+  [ "$(head -1 "$CONF/dnd.state" 2>/dev/null)" = on ]
+}
+set_dnd() { # on|off
+  local state="$1" paused=false
+  [ "$state" = on ] && paused=true
+  if ! no_system && command -v dunstctl >/dev/null 2>&1; then
+    dunstctl set-paused "$paused" >/dev/null 2>&1 || true
+  fi
+  mkdir -p "$CONF" 2>/dev/null || true
+  printf '%s\n' "$state" > "$CONF/dnd.state" 2>/dev/null || true
+}
+night_on() { [ -f "$STATE" ]; }
+set_night() { # on|off
+  mkdir -p "$(dirname "$STATE")" 2>/dev/null || true
+  if [ "$1" = on ]; then
+    : > "$STATE"
+    if ! no_system && command -v hyprctl >/dev/null 2>&1; then
+      hyprctl hyprsunset temperature 3500 >/dev/null 2>&1 || true
+    fi
+  else
+    rm -f "$STATE"
+    if ! no_system && command -v hyprctl >/dev/null 2>&1; then
+      hyprctl hyprsunset identity >/dev/null 2>&1 || true
+    fi
+  fi
+}
+emit() { # text class tooltip
+  printf '{"text":"%s","class":"%s","tooltip":"%s"}\n' "$1" "$2" "$3"
+}
+
+case "$MODE" in
+  dnd)
+    case "$ACTION" in
+      toggle) if dnd_on; then set_dnd off; else set_dnd on; fi ;;
+      "") ;;
+      *) echo "usage: ryu-status dnd [toggle]" >&2; exit 2 ;;
+    esac
+    if dnd_on; then
+      emit "<span foreground='#${accent}'>󰂛</span>" "on" "Do not disturb: on · click to toggle · right-click: control center"
+    else
+      emit "<span foreground='#${muted}'>󰂚</span>" "off" "Do not disturb: off · click to toggle · right-click: control center"
+    fi
+    ;;
+  night)
+    case "$ACTION" in
+      toggle) if night_on; then set_night off; else set_night on; fi ;;
+      on) set_night on ;;
+      off) set_night off ;;
+      "") ;;
+      *) echo "usage: ryu-status night [toggle|on|off]" >&2; exit 2 ;;
+    esac
+    if night_on; then
+      emit "<span foreground='#${accent}'>󰖙</span>" "on" "Night light: on · click to toggle · right-click: control center"
+    else
+      emit "<span foreground='#${muted}'>󰖙</span>" "off" "Night light: off · click to toggle · right-click: control center"
+    fi
+    ;;
+  -h|--help)
+    echo "usage: ryu-status <dnd|night> [toggle|on|off]"
+    ;;
+  *)
+    echo "usage: ryu-status <dnd|night> [toggle|on|off]" >&2
+    exit 2
+    ;;
+esac

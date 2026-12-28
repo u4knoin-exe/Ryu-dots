@@ -7,20 +7,26 @@ Pages (Tab / Shift+Tab):
   notes      a quick persistent notepad
   keys       full keybind sheet: board, Hyprland (parsed from binds.lua), overlays
 
-Keys: ? opens the keybind sheet (Ctrl+K in notes, / searches it), t toggles the
-glass / brutal card theme (saved), w refreshes weather, c sets the weather
+Keys: ? opens the keybind sheet (Ctrl+K in notes, / searches it), Ctrl+T toggles
+the glass / brutal card theme (t on dashboard & keys), : opens the command
+palette (math, timers, ryu actions), w refreshes weather, c sets the weather
 city on the dashboard or opens focus settings on the focus page, f toggles zen
 mode, space controls playback on the dashboard and the active timer on focus
-(s skips a pomodoro phase, a toggles auto-start, +/- adjusts the phase length
-by one minute). Notes support multiple slots (Ctrl+N, Ctrl+O/P), checklists
-(Ctrl+L) and live search (Ctrl+F).
+(s skips a pomodoro phase, t cycles the active note task, d/n/v toggle DND,
+night light and mute, a toggles auto-start, +/- adjusts the phase length by
+one minute). Notes support multiple slots (Ctrl+N, Ctrl+O/P), checklists
+(Ctrl+L), Markdown preview (Ctrl+G), rename/delete/export (Ctrl+R/X/E) and
+live search (Ctrl+F).
 """
 from __future__ import annotations
 
+import ast
 import calendar
 import json
+import math
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -43,6 +49,10 @@ WEATHER_CACHE = STATE_DIR / "weather.json"
 TIMER_FILE = STATE_DIR / "timers.json"
 STATS_FILE = NOTES_FILE.parent / "board-stats.json"
 NOTES_TAB = CONFIG_DIR / "notes.tab"
+NOTES_NAMES = CONFIG_DIR / "notes.names.json"
+NOTES_EXPORT = NOTES_FILE.parent / "board-notes-export.md"
+DND_STATE = CONFIG_DIR / "dnd.state"
+BIN_DIR = Path(__file__).resolve().parents[2] / "bin"
 ART_CACHE = STATE_DIR / "art"
 
 for _d in (CONFIG_DIR, STATE_DIR, ART_CACHE, NOTES_FILE.parent):
@@ -140,6 +150,153 @@ def save_notes(lines: list[str], slot: int = 0) -> bool:
         return False
 
 
+def load_note_names() -> dict[int, str]:
+    try:
+        raw = json.loads(read_text(NOTES_NAMES, "{}"))
+    except ValueError:
+        return {}
+    names: dict[int, str] = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            try:
+                slot = int(k)
+            except (TypeError, ValueError):
+                continue
+            name = str(v).strip()
+            if slot >= 0 and name:
+                names[slot] = name[:32]
+    return names
+
+
+def save_note_names(names: dict[int, str]) -> None:
+    try:
+        NOTES_NAMES.parent.mkdir(parents=True, exist_ok=True)
+        clean = {str(k): str(v).strip()[:32] for k, v in sorted(names.items()) if str(v).strip()}
+        tmp = NOTES_NAMES.with_name(NOTES_NAMES.name + ".tmp")
+        tmp.write_text(json.dumps(clean), encoding="utf-8")
+        tmp.replace(NOTES_NAMES)
+    except OSError:
+        pass
+
+
+def note_name(slot: int) -> str:
+    return load_note_names().get(int(slot), "")
+
+
+def set_note_name(slot: int, name: str) -> None:
+    names = load_note_names()
+    slot = int(slot)
+    clean = " ".join(str(name).split())[:32]
+    if clean:
+        names[slot] = clean
+    else:
+        names.pop(slot, None)
+    save_note_names(names)
+
+
+def delete_note_slot(slot: int) -> tuple[list[int], int]:
+    """Delete a note slot, shift later slots down to keep numbering compact; returns (slots, next_slot)."""
+    slot = max(0, int(slot))
+    slots = note_slots()
+    if slot not in slots:
+        return slots, min(slot, max(slots))
+    max_slot = max(slots)
+    if slot == 0 and max_slot == 0:
+        save_notes([""], 0)
+    else:
+        for t in range(slot + 1, max_slot + 1):
+            src = notes_path(t)
+            dest = notes_path(t - 1)
+            try:
+                if src.exists():
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    src.replace(dest)
+            except OSError:
+                pass
+        if slot == max_slot:
+            try:
+                notes_path(slot).unlink()
+            except OSError:
+                pass
+    names = load_note_names()
+    shifted: dict[int, str] = {}
+    for old_slot, name in names.items():
+        if old_slot < slot:
+            shifted[old_slot] = name
+        elif old_slot > slot:
+            shifted[old_slot - 1] = name
+    save_note_names(shifted)
+    new_slots = note_slots()
+    target = min(slot, max(new_slots))
+    if target not in new_slots:
+        target = max(new_slots)
+    return new_slots, target
+
+
+def export_notes() -> Path | None:
+    """Write every note slot as one Markdown file (renamed slots included)."""
+    names = load_note_names()
+    chunks = ["# Ryu notes export", "", f"_exported {datetime.now().strftime('%Y-%m-%d %H:%M')}_", ""]
+    for slot in note_slots():
+        lines = load_notes(slot)
+        label = names.get(slot) or f"Note {slot + 1}"
+        chunks.append(f"## {label}")
+        chunks.append("")
+        content = list(lines)
+        while content and content[-1] == "":
+            content.pop()
+        chunks.extend(content or [""])
+        chunks.append("")
+    try:
+        NOTES_EXPORT.parent.mkdir(parents=True, exist_ok=True)
+        tmp = NOTES_EXPORT.with_name(NOTES_EXPORT.name + ".tmp")
+        tmp.write_text("\n".join(chunks).rstrip() + "\n", encoding="utf-8")
+        tmp.replace(NOTES_EXPORT)
+        return NOTES_EXPORT
+    except OSError:
+        return None
+
+
+def load_tasks() -> list[str]:
+    """Open checklist items from every note slot, in note order."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for slot in note_slots():
+        for line in load_notes(slot):
+            if checklist_state(line) != "open":
+                continue
+            task = line[len(CHECK_PREFIX):].strip()
+            if task and task not in seen:
+                seen.add(task)
+                out.append(task)
+    return out
+
+
+def ensure_task(timers: dict, tasks: list[str] | None = None) -> str:
+    tasks = load_tasks() if tasks is None else list(tasks)
+    pom = timers["pomodoro"]
+    cur = str(pom.get("task", "") or "")
+    if cur and cur not in tasks:
+        pom["task"] = ""
+        cur = ""
+    return cur
+
+
+def cycle_task(timers: dict, step: int = 1, tasks: list[str] | None = None) -> str:
+    tasks = load_tasks() if tasks is None else list(tasks)
+    pom = timers["pomodoro"]
+    if not tasks:
+        pom["task"] = ""
+        return ""
+    cur = str(pom.get("task", "") or "")
+    if cur in tasks:
+        idx = (tasks.index(cur) + (1 if step >= 0 else -1)) % len(tasks)
+    else:
+        idx = 0 if step >= 0 else len(tasks) - 1
+    pom["task"] = tasks[idx]
+    return tasks[idx]
+
+
 # --------------------------------------------------------------------------- notes helpers
 
 CHECK_PREFIX = "- [ ]"
@@ -222,6 +379,25 @@ def load_stats() -> dict:
             continue
         if sessions or focus_secs:
             stats["days"][day] = {"sessions": sessions, "focus_secs": focus_secs}
+    raw_tasks = data.get("tasks")
+    tasks: dict[str, dict] = {}
+    if isinstance(raw_tasks, dict):
+        for task, entry in raw_tasks.items():
+            if not isinstance(task, str) or not task.strip() or not isinstance(entry, dict):
+                continue
+            try:
+                sessions = max(0, int(entry.get("sessions", 0)))
+                focus_secs = max(0, int(entry.get("focus_secs", 0)))
+            except (TypeError, ValueError):
+                continue
+            if not sessions and not focus_secs:
+                continue
+            last = str(entry.get("last", "") or "")
+            if not re.match(r"^\d{4}-\d{2}-\d{2}$", last):
+                last = ""
+            tasks[task[:120]] = {"sessions": sessions, "focus_secs": focus_secs, "last": last}
+    if tasks:
+        stats["tasks"] = tasks
     return stats
 
 
@@ -229,18 +405,34 @@ def save_stats(stats: dict) -> None:
     try:
         STATS_FILE.parent.mkdir(parents=True, exist_ok=True)
         days = sorted(stats.get("days", {}).items())[-400:]
+        tasks: dict[str, dict] = {}
+        for task, entry in (stats.get("tasks") or {}).items():
+            if not isinstance(entry, dict):
+                continue
+            tasks[str(task)[:120]] = {
+                "sessions": int(entry.get("sessions", 0)),
+                "focus_secs": int(entry.get("focus_secs", 0)),
+                "last": str(entry.get("last", "") or ""),
+            }
         tmp = STATS_FILE.with_name(STATS_FILE.name + ".tmp")
-        tmp.write_text(json.dumps({"days": dict(days)}), encoding="utf-8")
+        tmp.write_text(json.dumps({"days": dict(days), "tasks": tasks}), encoding="utf-8")
         tmp.replace(STATS_FILE)
     except OSError:
         pass
 
 
-def stats_record_session(stats: dict, day: str, focus_secs: int) -> None:
+def stats_record_session(stats: dict, day: str, focus_secs: int, task: str = "") -> None:
     days = stats.setdefault("days", {})
     entry = days.setdefault(day, {"sessions": 0, "focus_secs": 0})
     entry["sessions"] = int(entry.get("sessions", 0)) + 1
     entry["focus_secs"] = int(entry.get("focus_secs", 0)) + max(0, int(focus_secs))
+    task = str(task or "").strip()[:120]
+    if task:
+        tasks = stats.setdefault("tasks", {})
+        tentry = tasks.setdefault(task, {"sessions": 0, "focus_secs": 0, "last": ""})
+        tentry["sessions"] = int(tentry.get("sessions", 0)) + 1
+        tentry["focus_secs"] = int(tentry.get("focus_secs", 0)) + max(0, int(focus_secs))
+        tentry["last"] = day
 
 
 def sync_stats_from_timers(stats: dict, timers: dict) -> bool:
@@ -327,6 +519,7 @@ def default_timers() -> dict:
             "durations": {"work": 25 * 60, "break": 5 * 60, "long": 15 * 60},
             "cycle": 0, "long_every": 4, "auto": False,
             "sessions": 0, "focus_secs": 0, "day": today_str(),
+            "task": "", "dnd_auto": False, "dnd_prev": False,
         },
         "stopwatch": {"elapsed": 0.0, "running": False, "since": None},
         "countdown": {"remaining": 10 * 60.0, "running": False, "deadline": None, "duration": 10 * 60},
@@ -374,6 +567,9 @@ def load_timers() -> dict:
                 except (TypeError, ValueError):
                     pass
                 dst["auto"] = bool(src.get("auto", False))
+                dst["task"] = str(src.get("task", "") or "")[:120]
+                dst["dnd_auto"] = bool(src.get("dnd_auto", False))
+                dst["dnd_prev"] = bool(src.get("dnd_prev", False))
                 try:
                     dst["sessions"] = max(0, int(src.get("sessions", 0)))
                     dst["focus_secs"] = max(0, int(src.get("focus_secs", 0)))
@@ -447,7 +643,8 @@ def tick_timers(t: dict, now: float, stats: dict | None = None) -> list[str]:
             pom["focus_secs"] = int(pom.get("focus_secs", 0)) + focus_secs
             pom["cycle"] = min(long_every, int(pom.get("cycle", 0)) + 1)
             if stats is not None:
-                stats_record_session(stats, str(pom.get("day") or today_str()), focus_secs)
+                stats_record_session(stats, str(pom.get("day") or today_str()), focus_secs,
+                                     str(pom.get("task", "") or ""))
             next_phase = "long" if pom["cycle"] >= long_every else "break"
         elif old_phase == "long":
             pom["cycle"] = 0
@@ -628,6 +825,420 @@ def save_city(city: str) -> None:
         CITY_FILE.write_text(city.strip() + "\n", encoding="utf-8")
     except OSError:
         pass
+
+
+# --------------------------------------------------------------------------- focus desk controls
+
+def _system_enabled() -> bool:
+    """Tests set RYU_BOARD_NO_SYSTEM=1 so desk toggles never touch the live session."""
+    return os.environ.get("RYU_BOARD_NO_SYSTEM", "").strip().lower() not in ("1", "true", "yes", "on")
+
+
+def _run_quiet(argv: list[str], timeout: float = 2.0, data: str | None = None) -> subprocess.CompletedProcess | None:
+    if not _system_enabled() or not argv:
+        return None
+    if not shutil.which(argv[0]):
+        return None
+    try:
+        return subprocess.run(argv, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def nightlight_path() -> Path:
+    return Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "nightlight-on"
+
+
+def nightlight_state() -> bool:
+    return nightlight_path().exists()
+
+
+def dnd_on() -> bool:
+    if _system_enabled():
+        r = _run_quiet(["dunstctl", "is-paused"])
+        if r is not None and r.stdout.strip() in ("true", "false"):
+            return r.stdout.strip() == "true"
+    return read_text(DND_STATE).strip() == "on"
+
+
+def set_dnd(on: bool) -> bool:
+    if _system_enabled():
+        _run_quiet(["dunstctl", "set-paused", "true" if on else "false"])
+    try:
+        DND_STATE.parent.mkdir(parents=True, exist_ok=True)
+        DND_STATE.write_text("on\n" if on else "off\n", encoding="utf-8")
+    except OSError:
+        pass
+    DESK["dnd"] = bool(on)
+    return bool(on)
+
+
+def toggle_dnd() -> bool:
+    return set_dnd(not dnd_on())
+
+
+def toggle_nightlight() -> bool:
+    path = nightlight_path()
+    if not _system_enabled():
+        try:
+            if path.exists():
+                path.unlink()
+                return False
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+            return True
+        except OSError:
+            return False
+    script = BIN_DIR / "nightlight"
+    if script.exists() and os.access(script, os.X_OK):
+        _run_quiet([str(script)])
+        return nightlight_state()
+    on = not path.exists()
+    try:
+        if on:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+            _run_quiet(["hyprctl", "hyprsunset", "temperature", "3500"])
+        else:
+            path.unlink()
+            _run_quiet(["hyprctl", "hyprsunset", "identity"])
+    except OSError:
+        pass
+    return on
+
+
+def audio_muted() -> bool:
+    r = _run_quiet(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])
+    if r is not None:
+        return "MUTED" in r.stdout
+    return read_text(CONFIG_DIR / "mute.state").strip() == "muted"
+
+
+def toggle_audio_mute() -> bool:
+    r = _run_quiet(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+    if r is None:
+        muted = not audio_muted()
+        try:
+            (CONFIG_DIR / "mute.state").write_text("muted\n" if muted else "off\n", encoding="utf-8")
+        except OSError:
+            pass
+        DESK["muted"] = muted
+        return muted
+    muted = audio_muted()
+    DESK["muted"] = muted
+    return muted
+
+
+DESK: dict = {"dnd": False, "night": False, "muted": False, "at": 0.0}
+
+
+def refresh_desk(force: bool = False) -> None:
+    now = time.monotonic()
+    if not force and now - float(DESK.get("at", 0.0)) < 2.0:
+        return
+    DESK["dnd"] = dnd_on()
+    DESK["night"] = nightlight_state()
+    DESK["muted"] = audio_muted()
+    DESK["at"] = now
+
+
+def desk_summary() -> str:
+    return (f"dnd {'on' if DESK.get('dnd') else 'off'} · "
+            f"night {'on' if DESK.get('night') else 'off'} · "
+            f"{'muted' if DESK.get('muted') else 'sound on'}")
+
+
+def focus_should_dnd(timers: dict) -> bool:
+    pom = timers["pomodoro"]
+    return (timers.get("mode") == "pomodoro" and pom.get("phase") == "work"
+            and bool(pom.get("running")))
+
+
+def sync_focus_dnd(timers: dict) -> None:
+    """Turn DND on while a pomodoro work phase runs; restore the previous state afterwards."""
+    pom = timers["pomodoro"]
+    if focus_should_dnd(timers):
+        if not pom.get("dnd_auto"):
+            pom["dnd_prev"] = dnd_on()
+            set_dnd(True)
+            pom["dnd_auto"] = True
+    elif pom.get("dnd_auto"):
+        set_dnd(bool(pom.get("dnd_prev", False)))
+        pom["dnd_auto"] = False
+
+
+# --------------------------------------------------------------------------- command palette helpers
+
+def eval_math(expr: str) -> str | None:
+    """Safely evaluate a small arithmetic expression; returns formatted text or None."""
+    expr = expr.strip()
+    if not expr or len(expr) > 120:
+        return None
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except SyntaxError:
+        return None
+    funcs = {
+        "sqrt": math.sqrt, "sin": math.sin, "cos": math.cos, "tan": math.tan,
+        "abs": abs, "round": round, "min": min, "max": max,
+        "floor": math.floor, "ceil": math.ceil, "log": math.log, "log10": math.log10,
+        "exp": math.exp, "pow": pow,
+    }
+    names = {"pi": math.pi, "e": math.e, "tau": math.tau}
+
+    def ev(node: ast.AST) -> float | int:
+        if isinstance(node, ast.Expression):
+            return ev(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return node.value
+        if isinstance(node, ast.Name):
+            if node.id in names:
+                return names[node.id]
+            raise ValueError("unknown name")
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            val = ev(node.operand)
+            return val if isinstance(node.op, ast.UAdd) else -val
+        if isinstance(node, ast.BinOp):
+            a, b = ev(node.left), ev(node.right)
+            if isinstance(node.op, ast.Add):
+                val = a + b
+            elif isinstance(node.op, ast.Sub):
+                val = a - b
+            elif isinstance(node.op, ast.Mult):
+                val = a * b
+            elif isinstance(node.op, ast.Div):
+                val = a / b
+            elif isinstance(node.op, ast.FloorDiv):
+                val = a // b
+            elif isinstance(node.op, ast.Mod):
+                val = a % b
+            elif isinstance(node.op, ast.Pow):
+                if abs(b) > 1000:
+                    raise ValueError("exponent too large")
+                val = a ** b
+            else:
+                raise ValueError("operator")
+            if isinstance(val, complex) or abs(val) > 1e18:
+                raise ValueError("range")
+            return val
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in funcs:
+            if node.keywords:
+                raise ValueError("kwargs")
+            args = [ev(a) for a in node.args]
+            if len(args) > 2:
+                raise ValueError("args")
+            return funcs[node.func.id](*args)
+        raise ValueError("node")
+
+    try:
+        val = ev(tree)
+    except (ValueError, TypeError, ZeroDivisionError, OverflowError, ArithmeticError):
+        return None
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    if isinstance(val, float):
+        if not math.isfinite(val):
+            return None
+        if val.is_integer() and abs(val) < 1e15:
+            return str(int(val))
+        return f"{val:.6f}".rstrip("0").rstrip(".")
+    return str(val)
+
+
+def parse_duration(text: str) -> int | None:
+    text = (text or "").strip().lower().replace(" ", "")
+    if not text:
+        return None
+    if text.isdigit():
+        return int(text) * 60
+    unit = {"s": 1, "m": 60, "h": 3600}
+    total = 0
+    pos = 0
+    for m in re.finditer(r"(\d+)([smh])", text):
+        if m.start() != pos:
+            return None
+        total += int(m.group(1)) * unit[m.group(2)]
+        pos = m.end()
+    if pos != len(text) or total <= 0:
+        return None
+    return total
+
+
+def copy_to_clipboard(text: str) -> bool:
+    r = _run_quiet(["wl-copy"], data=text)
+    return r is not None and r.returncode == 0
+
+
+def palette_run_bin(argv: list[str]) -> tuple[bool, str]:
+    """Launch one of Ryu's own bin/ scripts from the palette (never a shell)."""
+    if not argv:
+        return False, "empty command"
+    script = BIN_DIR / argv[0]
+    if not script.exists():
+        return False, f"unknown command: {argv[0]}"
+    if not _system_enabled():
+        return True, f"would run {argv[0]} {' '.join(argv[1:])}".strip()
+    try:
+        subprocess.Popen([str(script), *argv[1:]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         stdin=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        return False, f"could not run {argv[0]}"
+    return True, f"ran {argv[0]}" + (f" {' '.join(argv[1:])}" if len(argv) > 1 else "")
+
+
+def palette_execute(text: str, timers: dict, ui: dict, now: float) -> tuple[str, bool]:
+    """Run a palette entry. Returns (message, timers_changed). Mutates timers/ui in place."""
+    line = text.strip()
+    if not line:
+        return "", False
+    if line.startswith("="):
+        res = eval_math(line[1:])
+        if res is None:
+            return "math: invalid expression", False
+        copied = copy_to_clipboard(res)
+        return f"= {res}" + (" · copied" if copied else ""), False
+    try:
+        parts = shlex.split(line)
+    except ValueError as exc:
+        return f"parse error: {exc}", False
+    if not parts:
+        return "", False
+    cmd = parts[0].lower()
+    args = parts[1:]
+    pom = timers["pomodoro"]
+    if cmd in ("pomo", "focus"):
+        if args:
+            raw = args[0].lower().rstrip("m")
+            try:
+                mins = max(1, min(180, int(float(raw))))
+            except ValueError:
+                return "usage: focus [minutes]", False
+            pom["durations"]["work"] = mins * 60
+        timers["mode"] = "pomodoro"
+        pom["phase"] = "work"
+        pom["remaining"] = float(pom["durations"]["work"])
+        pom["running"] = True
+        pom["deadline"] = now + pom["remaining"]
+        task = ensure_task(timers)
+        if not task:
+            task = cycle_task(timers, 1)
+        sync_focus_dnd(timers)
+        msg = f"focus {int(pom['durations']['work'] // 60)} min started"
+        if task:
+            msg += f" · {task}"
+        return msg, True
+    if cmd == "break":
+        if args:
+            raw = args[0].lower().rstrip("m")
+            try:
+                mins = max(1, min(180, int(float(raw))))
+            except ValueError:
+                return "usage: break [minutes]", False
+            pom["durations"]["break"] = mins * 60
+        timers["mode"] = "pomodoro"
+        pom["phase"] = "break"
+        pom["remaining"] = float(pom["durations"]["break"])
+        pom["running"] = True
+        pom["deadline"] = now + pom["remaining"]
+        sync_focus_dnd(timers)
+        return f"break {int(pom['durations']['break'] // 60)} min started", True
+    if cmd == "stopwatch":
+        timers["mode"] = "stopwatch"
+        sw = timers["stopwatch"]
+        if not sw.get("running"):
+            sw["running"] = True
+            sw["since"] = now
+        return "stopwatch started", True
+    if cmd == "countdown":
+        secs = parse_duration(" ".join(args)) if args else None
+        if secs is None:
+            return "usage: countdown 10m", False
+        secs = max(60, min(23 * 3600 + 59 * 60, secs))
+        timers["mode"] = "countdown"
+        cd = timers["countdown"]
+        cd["duration"] = secs
+        cd["remaining"] = float(secs)
+        cd["running"] = True
+        cd["deadline"] = now + float(secs)
+        return f"countdown {C.fmt_time(secs)} started", True
+    if cmd in ("pause", "resume", "start", "reset", "skip"):
+        key = timers["mode"]
+        st = timers[key]
+        if cmd == "pause":
+            if not st.get("running"):
+                return "already paused", False
+            if key == "stopwatch":
+                st["elapsed"] = timer_remaining(timers, key, now)
+                st["since"] = None
+                st["running"] = False
+            else:
+                st["remaining"] = timer_remaining(timers, key, now)
+                st["running"] = False
+                st["deadline"] = None
+            sync_focus_dnd(timers)
+            return f"{key} paused", True
+        if cmd in ("resume", "start"):
+            if st.get("running"):
+                return f"{key} already running", False
+            if key == "stopwatch":
+                st["running"] = True
+                st["since"] = now
+            else:
+                if st["remaining"] <= 0:
+                    st["remaining"] = float(st["durations"][st["phase"]]) if key == "pomodoro" else float(st["duration"])
+                st["running"] = True
+                st["deadline"] = now + float(st["remaining"])
+            sync_focus_dnd(timers)
+            return f"{key} started", True
+        if cmd == "reset":
+            reset_timer(timers)
+            sync_focus_dnd(timers)
+            return f"{key} reset", True
+        if timers["mode"] == "pomodoro":
+            skip_pomodoro(timers, now)
+            sync_focus_dnd(timers)
+            return f"phase: {pom.get('phase')}", True
+        return "skip only applies to pomodoro", False
+    if cmd == "theme":
+        ok, msg = palette_run_bin(["ryu-theme", *args])
+        return msg, False
+    if cmd == "bar":
+        ok, msg = palette_run_bin(["ryu-bar", "style", *(args or ["toggle"])])
+        return msg, False
+    if cmd == "shader":
+        ok, msg = palette_run_bin(["ryu-shader", *(args or ["next"])])
+        return msg, False
+    if cmd == "snapshot":
+        ok, msg = palette_run_bin(["ryu-snapshot", "create", *(args or ["palette"])])
+        return msg, False
+    if cmd == "profile":
+        if not args:
+            return "usage: profile <name>", False
+        base = ["ryu-profile"] + (args if args[0] in ("apply", "list", "save", "delete") else ["apply", *args])
+        ok, msg = palette_run_bin(base)
+        return msg, False
+    if cmd in ("export", "notes-export"):
+        path = export_notes()
+        return (f"exported {path}" if path else "export failed"), False
+    if cmd in ("dnd", "night", "mute"):
+        refresh_desk(True)
+        if cmd == "dnd":
+            on = toggle_dnd()
+            return f"do not disturb {'on' if on else 'off'}", False
+        if cmd == "night":
+            on = toggle_nightlight()
+            return f"night light {'on' if on else 'off'}", False
+        muted = toggle_audio_mute()
+        return f"audio {'muted' if muted else 'unmuted'}", False
+    if cmd.startswith("ryu-") and len(parts) >= 1 and "/" not in cmd:
+        ok, msg = palette_run_bin([cmd, *args])
+        return msg, False
+    res = eval_math(line)
+    if res is not None:
+        copied = copy_to_clipboard(res)
+        return f"= {res}" + (" · copied" if copied else ""), False
+    return f"unknown command: {parts[0]}", False
 
 
 def _wttr_text(obj: object) -> str:
@@ -1740,6 +2351,9 @@ def render_focus(f: C.Frame, pal: dict, theme: str, timers: dict, now: float,
         f.put(by, bx, pill, C.vis_len(C.strip_ansi(pill)))
         bits: list[str] = []
         if mode == "pomodoro":
+            task_txt = str(timers["pomodoro"].get("task", "") or "").strip()
+            if task_txt:
+                bits.append("▸ " + task_txt)
             if running and not finished:
                 rem = timer_remaining(timers, mode, now)
                 bits.append(f"ends {time.strftime('%H:%M', time.localtime(now + rem))}")
@@ -1753,8 +2367,11 @@ def render_focus(f: C.Frame, pal: dict, theme: str, timers: dict, now: float,
         else:
             bits.append("counting" if running else "paused")
         right_txt = "  ·  ".join(bits)
-        if C.vis_len(C.strip_ansi(pill)) + 2 + C.vis_len(right_txt) <= bw:
-            f.put(by, bx + bw - C.vis_len(right_txt), C.paint(right_txt, pal["accent_dim"] if not running else pal["muted"]),
+        right_avail = bw - C.vis_len(C.strip_ansi(pill)) - 2
+        if right_avail >= 6:
+            right_txt = C.clip_plain(right_txt, right_avail)
+            f.put(by, bx + bw - C.vis_len(right_txt),
+                  C.paint(right_txt, pal["accent_dim"] if not running else pal["muted"]),
                   C.vis_len(right_txt))
 
     if scale >= 1:
@@ -1814,9 +2431,18 @@ def render_focus(f: C.Frame, pal: dict, theme: str, timers: dict, now: float,
         long_every = max(2, int(pom.get("long_every", 4)))
         cyc = max(0, min(long_every, int(pom.get("cycle", 0))))
         nxt = PHASE_NAMES[pomodoro_next_phase(timers)]
-        line = (cycle_dots(timers, pal) + C.paint(f"   {cyc} of {long_every} sessions", pal["muted"])
-                + C.paint("   ·   ", pal["accent_dim"]) + C.paint(f"next {nxt}", pal["accent"]))
-        center_ansi(f, cy + 3, bx, bw, line)
+        task_txt = str(pom.get("task", "") or "").strip()
+        if task_txt and bw >= 34:
+            task_bit = C.paint("▸ " + C.clip_plain(task_txt, max(8, bw // 3)), pal["accent2"], None, bold=True)
+            line = (task_bit + C.paint("   ·   ", pal["accent_dim"])
+                    + C.paint(f"next {nxt}", pal["accent"])
+                    + C.paint("   ·   ", pal["accent_dim"])
+                    + C.paint(f"{cyc}/{long_every} sessions", pal["muted"]))
+            center_ansi(f, cy + 3, bx, bw, C.clip_ansi(line, bw))
+        else:
+            line = (cycle_dots(timers, pal) + C.paint(f"   {cyc} of {long_every} sessions", pal["muted"])
+                    + C.paint("   ·   ", pal["accent_dim"]) + C.paint(f"next {nxt}", pal["accent"]))
+            center_ansi(f, cy + 3, bx, bw, line)
 
     if not wide:
         if settings_idx is not None:
@@ -1856,6 +2482,10 @@ def render_focus(f: C.Frame, pal: dict, theme: str, timers: dict, now: float,
             f.put_plain(r, px_ + max(0, pw_ - C.vis_len(vt)), vt, vcol, C.vis_len(vt), bold=True)
 
         durs = pom["durations"]
+        task_txt = str(pom.get("task", "") or "").strip()
+        if task_txt:
+            kv(row, "task", task_txt, pal["fg"])
+            row += 1
         kv(row, "next", PHASE_NAMES[pomodoro_next_phase(timers)], tone)
         kv(row + 1, "lengths", f"{int(round(durs['work'] / 60))} / {int(round(durs['break'] / 60))} / {int(round(durs['long'] / 60))} min",
            pal["fg"])
@@ -1910,8 +2540,9 @@ def render_focus(f: C.Frame, pal: dict, theme: str, timers: dict, now: float,
             cy_, cx_, cw_, ch_ = box
             controls = [
                 ("space", "start / pause"), ("s", "skip phase"), ("a", "auto-start"),
+                ("t", "cycle note task"), ("d/n/v", "dnd · night · mute"),
                 ("+/-", "adjust 1 min"), ("c", "settings"), ("f", "zen mode"),
-                ("r", "reset"), ("?", "all keybinds"),
+                ("r", "reset"), (":", "command palette"), ("?", "all keybinds"),
             ]
             key_w = 5
             for i, (k, d) in enumerate(controls[:ch_]):
@@ -1934,6 +2565,7 @@ def draw_settings_popover(f: C.Frame, pal: dict, theme: str, timers: dict, idx: 
         panel_h = max(3, content_h)
     py = top + max(0, (content_h - panel_h) // 2)
     px = left + max(0, (avail - panel_w) // 2)
+    f.erase_rect(py, px, panel_w, panel_h)
     box = card(f, pal, theme, py, px, panel_w, panel_h, "focus settings", active=True)
     if not box:
         return
@@ -1991,10 +2623,22 @@ def render_zen(f: C.Frame, pal: dict, theme: str, timers: dict, now: float) -> N
     status_color = tone if running else (pal["yellow"] if finished else pal["muted"])
     top_line = (C.paint("◆ zen", pal["accent"], None, bold=True) + C.paint("  ·  ", pal["accent_dim"])
                 + C.paint(f"{dot} {state}", status_color, bold=running))
+    task_txt = str(timers["pomodoro"].get("task", "") or "").strip() if mode == "pomodoro" else ""
+    if task_txt:
+        top_line += C.paint("  ·  ▸ " + C.clip_plain(task_txt, max(8, w // 3)), pal["accent2"], None, bold=True)
+    desk_bits: list[str] = []
+    if DESK.get("dnd"):
+        desk_bits.append("dnd")
+    if DESK.get("night"):
+        desk_bits.append("night")
+    if DESK.get("muted"):
+        desk_bits.append("muted")
+    if desk_bits:
+        top_line += C.paint("  ·  " + " ".join(desk_bits), pal["yellow"])
     if h >= 1:
         center_ansi(f, 1, 2, max(1, w - 3), C.clip_ansi(top_line, max(1, w - 3)))
 
-    hint = "space start/pause · s skip · a auto · +/- 1 min · f exit zen"
+    hint = "space start/pause · s skip · a auto · t task · d dnd · n night · v mute · f exit zen"
     show_hint = h >= 9 and w >= 44
     show_prog = h >= 7 and mode != "stopwatch"
     bottom_reserved = 1 + (1 if show_prog else 0) + (1 if show_hint else 0)
@@ -2101,10 +2745,68 @@ def style_note_slice(line: str, start: int, end: int, pal: dict, query: str = ""
     return "".join(out)
 
 
+def style_markdown_inline(text: str, pal: dict) -> str:
+    if not text:
+        return ""
+    pat = re.compile(r"(\*\*[^*]+\*\*|__[^_]+__|`[^`]+`|\*[^*\s][^*]*\*|_[^_\s][^_]*_|\[[^\]]+\]\([^)]+\))")
+    out: list[str] = []
+    for part in pat.split(text):
+        if not part:
+            continue
+        if (len(part) > 4 and ((part.startswith("**") and part.endswith("**")) or
+                               (part.startswith("__") and part.endswith("__")))):
+            out.append(C.paint(part[2:-2], pal["accent2"], None, True))
+        elif len(part) > 2 and part.startswith("`") and part.endswith("`"):
+            out.append(C.paint(part[1:-1], pal["cyan"]))
+        elif len(part) > 2 and part[0] in "*_" and part[-1] == part[0]:
+            out.append(C.paint(part[1:-1], pal["fg"]))
+        elif part.startswith("[") and "](" in part and part.endswith(")"):
+            label, _, url = part[1:-1].partition("](")
+            out.append(C.paint(label, pal["blue"], None, True) + C.paint(f" ({url})", pal["accent_dim"]))
+        else:
+            out.append(C.paint(part, pal["fg"]))
+    return "".join(out)
+
+
+def style_markdown_line(line: str, pal: dict, in_code: bool = False) -> str:
+    """Style one line for the plain Markdown preview (headings, lists, checks, code, inline marks)."""
+    stripped = line.strip()
+    if stripped.startswith("```"):
+        return C.paint(line, pal["accent_dim"])
+    if in_code:
+        return C.paint(line, pal["cyan"])
+    m = re.match(r"^(#{1,6})\s+(.*)$", line)
+    if m:
+        return C.paint("▸ ", pal["accent"]) + C.paint(m.group(2), pal["accent2"], None, True)
+    check = checklist_state(line)
+    if check:
+        done = check == "done"
+        box = "☑" if done else "☐"
+        rest = line[len(CHECK_PREFIX):]
+        styled = style_markdown_inline(rest.lstrip(), pal) if rest.strip() else ""
+        if done:
+            styled = C.strip_ansi(styled) if styled else ""
+            styled = C.paint(styled, pal["muted"])
+        return C.paint(box + " ", pal["green"] if done else pal["accent"], None, True) + styled
+    m = re.match(r"^(\s*)[-*+]\s+(.*)$", line)
+    if m:
+        return C.paint(m.group(1) + "• ", pal["accent"]) + style_markdown_inline(m.group(2), pal)
+    m = re.match(r"^(\s*)(\d+[.)])\s+(.*)$", line)
+    if m:
+        return C.paint(m.group(1) + m.group(2) + " ", pal["accent"], None, True) + style_markdown_inline(m.group(3), pal)
+    m = re.match(r"^\s*>\s?(.*)$", line)
+    if m:
+        return C.paint("▌ ", pal["accent_dim"]) + C.paint(m.group(1), pal["muted"])
+    if re.match(r"^\s*([-*_])\1{2,}\s*$", line):
+        return C.paint("─" * 12, pal["overlay"])
+    return style_markdown_inline(line, pal)
+
+
 def render_notes(f: C.Frame, pal: dict, theme: str, notes: list[str], cur_row: int, cur_col: int,
                  top_line: int, dirty: bool, saved_at: float, slot: int = 0, slot_count: int = 1,
                  find_query: str = "", find_active: bool = False,
-                 find_idx: int = 0) -> tuple[int, tuple[int, int]]:
+                 find_idx: int = 0, slot_name: str = "",
+                 preview: bool = False) -> tuple[int, tuple[int, int]]:
     top = 3
     bottom = f.h - 1
     left = 2
@@ -2113,7 +2815,11 @@ def render_notes(f: C.Frame, pal: dict, theme: str, notes: list[str], cur_row: i
     if content_h < 5 or avail < 20:
         f.put_plain(top, left, "terminal too small", pal["muted"])
         return top_line, (cur_row, cur_col)
-    title = f"quick notes · {slot + 1}/{max(1, slot_count)}"
+    label = slot_name or f"note {slot + 1}"
+    if preview:
+        title = f"markdown preview · {label} · {slot + 1}/{max(1, slot_count)}"
+    else:
+        title = f"quick notes · {label} · {slot + 1}/{max(1, slot_count)}"
     box = card(f, pal, theme, top, left, avail, content_h, title, active=True)
     if not box:
         return top_line, (cur_row, cur_col)
@@ -2131,8 +2837,11 @@ def render_notes(f: C.Frame, pal: dict, theme: str, notes: list[str], cur_row: i
                 + C.paint(qtxt, pal["fg"], bold=True)
                 + C.paint("█", pal["accent2"])
                 + C.paint(f"   {pos} matches   enter next · esc close", pal["muted"]))
+    elif preview:
+        info = (C.paint("Markdown preview", pal["accent"], bold=True)
+                + C.paint(" · Ctrl+G edit · Ctrl+E export · ↑↓ scroll · Ctrl+R rename", pal["muted"]))
     else:
-        info = C.paint("Ctrl+S save · Ctrl+F find · Ctrl+L check · Ctrl+N new · Ctrl+K keys", pal["muted"])
+        info = C.paint("Ctrl+S save · Ctrl+F find · Ctrl+L check · Ctrl+G preview · Ctrl+R rename · Ctrl+X delete", pal["muted"])
     info_w = max(0, bw - C.vis_len(state) - 2)
     f.put(by, bx, C.clip_ansi(info, info_w), info_w)
     if bw > C.vis_len(state) + 4:
@@ -2143,6 +2852,26 @@ def render_notes(f: C.Frame, pal: dict, theme: str, notes: list[str], cur_row: i
         return top_line, (cur_row, cur_col)
     gutter = 4 if bw >= 30 else 0
     text_w = max(4, bw - gutter - (2 if gutter else 0))
+    if preview:
+        top_line = max(0, min(top_line, max(0, len(notes) - editor_h)))
+        in_code = sum(1 for ln in notes[:top_line] if ln.strip().startswith("```")) % 2 == 1
+        for i in range(editor_h):
+            idx = top_line + i
+            if idx >= len(notes):
+                break
+            line = notes[idx]
+            styled = style_markdown_line(line, pal, in_code)
+            if line.strip().startswith("```"):
+                in_code = not in_code
+            tx = bx
+            if gutter:
+                f.put(editor_y + i, bx, C.paint(f"{idx + 1:>{gutter}} ", pal["accent_dim"]), gutter + 1)
+                tx = bx + gutter + 1
+            f.put(editor_y + i, tx, C.clip_ansi(styled if styled else " ", text_w), text_w)
+        if not notes or (len(notes) == 1 and notes[0] == ""):
+            hint = "Nothing to preview yet · Ctrl+G to go back and write"
+            f.put_plain(editor_y, bx + 2, C.clip_plain(hint, max(1, bw - 4)), pal["accent_dim"], max(1, bw - 4))
+        return top_line, (cur_row, cur_col)
     query = find_query if find_active else ""
     # keep cursor visible vertically
     top_line = max(0, min(top_line, max(0, len(notes) - editor_h)))
@@ -2234,7 +2963,9 @@ BOARD_KEY_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         ("Tab / Shift+Tab", "cycle pages · dashboard / focus / notes / keys"),
         ("?", "open this keybind sheet (dashboard & focus)"),
         ("Ctrl+K", "open this keybind sheet (notes)"),
-        ("t / Ctrl+T", "toggle glass / brutal card theme"),
+        (":", "command palette · math, timers, ryu actions"),
+        ("Ctrl+T", "toggle glass / brutal card theme"),
+        ("t", "glass / brutal theme (focus page: cycle task)"),
         ("f", "zen mode on the focus page (f / Esc exits)"),
         ("Esc", "close · zen/keys/notes: back one step"),
         ("q / Ctrl+Q", "close ryu-board"),
@@ -2248,13 +2979,16 @@ BOARD_KEY_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
     ]),
     ("focus timers", [
         ("1 / 2 / 3", "pomodoro / stopwatch / countdown"),
-        ("Space", "start / pause active timer"),
+        ("Space", "start / pause active timer (auto-DND on work run)"),
         ("s", "skip to next phase (pomodoro)"),
         ("a", "auto-start next phase (pomodoro)"),
+        ("t", "cycle active task from open note checklists"),
+        ("d / n / v", "do not disturb · night light · mute audio"),
         ("r", "reset active timer"),
         ("+ / -", "adjust phase length by 1 minute"),
         ("c", "focus settings · lengths, long break, auto-start"),
         ("f", "zen mode · digits only, Esc exits"),
+        (":", "command palette · focus 25, break 5, pause"),
     ]),
     ("focus settings", [
         ("↑/↓ or j/k", "choose setting"),
@@ -2272,7 +3006,11 @@ BOARD_KEY_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         ("Ctrl+N", "new note"),
         ("Ctrl+O / Ctrl+P", "next / previous note"),
         ("Ctrl+L", "toggle checklist (- [ ] / - [x])"),
+        ("Ctrl+G", "toggle Markdown preview"),
         ("Ctrl+F", "find in note · enter next · esc close"),
+        ("Ctrl+R", "rename current note"),
+        ("Ctrl+X", "delete current note (confirm)"),
+        ("Ctrl+E", "export all notes to board-notes-export.md"),
         ("Ctrl+K", "open keybind sheet"),
     ]),
     ("keys sheet", [
@@ -2644,6 +3382,7 @@ def draw_city_prompt(f: C.Frame, pal: dict, theme: str, value: str,
         panel_h = max(3, content_h)
     py = top + max(0, (content_h - panel_h) // 2)
     px = left + max(0, (avail - panel_w) // 2)
+    f.erase_rect(py, px, panel_w, panel_h)
     box = card(f, pal, theme, py, px, panel_w, panel_h, "weather city", active=True)
     if not box:
         return
@@ -2665,6 +3404,100 @@ def draw_city_prompt(f: C.Frame, pal: dict, theme: str, value: str,
         f.put_plain(by + 2, bx, C.clip_plain(note, bw), pal["accent_dim"], bw)
 
 
+def draw_note_prompt(f: C.Frame, pal: dict, theme: str, mode: str, value: str, label: str,
+                     top: int, bottom: int, left: int, avail: int) -> None:
+    content_h = bottom - top + 1
+    panel_w = min(max(30, avail - 2), 58)
+    if avail < 30:
+        panel_w = max(10, avail)
+    panel_h = 5 if content_h >= 5 else max(3, content_h)
+    py = top + max(0, (content_h - panel_h) // 2)
+    px = left + max(0, (avail - panel_w) // 2)
+    title = "rename note" if mode == "rename" else "delete note"
+    f.erase_rect(py, px, panel_w, panel_h)
+    box = card(f, pal, theme, py, px, panel_w, panel_h, title, active=True)
+    if not box:
+        return
+    by, bx, bw, bh = box
+    if bh < 1:
+        return
+    if mode == "rename":
+        shown = value[-max(1, bw - 4):] if len(value) > bw - 4 else value
+        line = (C.paint("› ", pal["accent"], bold=True) + C.paint(shown, pal["fg"], bold=True)
+                + C.paint("█", pal["accent2"]))
+        f.put(by, bx, C.clip_ansi(line, bw), bw)
+        if bh >= 2:
+            f.put_plain(by + 1, bx, C.clip_plain("enter save · esc cancel · empty resets name", bw), pal["muted"], bw)
+    else:
+        line = C.paint("Delete ", pal["muted"]) + C.paint(label, pal["accent2"], None, bold=True) + C.paint("?", pal["muted"])
+        f.put(by, bx, C.clip_ansi(line, bw), bw)
+        if bh >= 2:
+            f.put_plain(by + 1, bx, C.clip_plain("enter / y confirm · esc cancel · cannot be undone", bw),
+                        pal["yellow"], bw)
+    if bh >= 3:
+        slot_txt = "this note will be removed and later slots shift up" if mode == "delete" else "shown in the card title and export"
+        f.put_plain(by + 2, bx, C.clip_plain(slot_txt, bw), pal["accent_dim"], bw)
+
+
+def draw_palette(f: C.Frame, pal: dict, theme: str, value: str,
+                 top: int, bottom: int, left: int, avail: int) -> None:
+    content_h = bottom - top + 1
+    panel_w = min(max(32, avail - 2), 68)
+    if avail < 32:
+        panel_w = max(10, avail)
+    panel_h = 6 if content_h >= 6 else max(3, content_h)
+    py = top + max(0, (content_h - panel_h) // 2)
+    px = left + max(0, (avail - panel_w) // 2)
+    f.erase_rect(py, px, panel_w, panel_h)
+    box = card(f, pal, theme, py, px, panel_w, panel_h, "command palette", active=True)
+    if not box:
+        return
+    by, bx, bw, bh = box
+    if bh < 1:
+        return
+    shown = value[-max(1, bw - 5):] if len(value) > bw - 5 else value
+    line = (C.paint("› ", pal["accent"], bold=True) + C.paint(shown, pal["fg"], bold=True)
+            + C.paint("█", pal["accent2"]))
+    f.put(by, bx, C.clip_ansi(line, bw), bw)
+    if bh >= 2:
+        preview = ""
+        if value.strip():
+            res = eval_math(value.strip().lstrip("=")) if (value.strip().startswith("=") or value.strip()[0].isdigit()) else None
+            if res is not None:
+                preview = f"= {res}"
+            else:
+                try:
+                    parts = shlex.split(value.strip())
+                except ValueError:
+                    parts = []
+                if parts and parts[0].lower() in ("pomo", "focus", "break", "stopwatch", "countdown",
+                                                  "pause", "resume", "start", "reset", "skip", "theme", "bar",
+                                                  "shader", "snapshot", "profile", "export", "dnd", "night", "mute"):
+                    preview = "command · enter to run"
+                elif parts and parts[0].lower().startswith("ryu-"):
+                    preview = "ryu action · enter to run"
+        if preview:
+            f.put_plain(by + 1, bx, C.clip_plain(preview, bw), pal["accent2"], bw, bold=True)
+    if bh >= 4:
+        hints = "math 2+2 or =sqrt(16) · focus 25 · break 5 · countdown 10m · pause · theme mono · bar pulse · shader off · snapshot · profile work"
+        f.put_plain(by + 2, bx, C.clip_plain(hints, bw), pal["muted"], bw)
+    if bh >= 5:
+        hints2 = "type to edit · enter run · backspace delete · ctrl+u clear · esc close"
+        f.put_plain(by + 3, bx, C.clip_plain(hints2, bw), pal["accent_dim"], bw)
+
+
+def draw_toast(f: C.Frame, pal: dict, theme: str, text: str) -> None:
+    if not text:
+        return
+    avail = max(4, f.w - 4)
+    txt = C.clip_plain(text, avail - 4)
+    tw = C.vis_len(txt)
+    x = 2 + max(0, (avail - tw - 2) // 2)
+    f.erase_rect(f.h, x - 1, tw + 4, 1)
+    f.fill_rect(f.h, x - 1, tw + 4, 1, pal["surface"])
+    f.put(f.h, x - 1, C.paint(" " + txt + " ", pal["accent2"], pal["surface"], bold=True), tw + 4)
+
+
 def render(term: C.RawTerminal, pal: dict, ui: dict) -> None:
     w, h = term.size()
     theme = ui["theme"]
@@ -2675,6 +3508,8 @@ def render(term: C.RawTerminal, pal: dict, ui: dict) -> None:
     mono_now = time.monotonic()
     if page == "focus" and ui.get("zen"):
         render_zen(f, pal, theme, ui["timers"], time.time())
+        if ui.get("toast") and time.time() < float(ui.get("toast_until", 0.0)):
+            draw_toast(f, pal, theme, str(ui.get("toast", "")))
         f.flush(term)
         return
     draw_header(f, pal, theme, page, now_dt)
@@ -2688,7 +3523,7 @@ def render(term: C.RawTerminal, pal: dict, ui: dict) -> None:
             render_dashboard(f, pal, theme, now_dt, ui["meta"], ui["meta_at"], mono_now,
                              ui["notes"], ui["art_cache"])
             draw_footer(f, pal, theme, [
-                ("tab", "pages"), ("?", "keys"), ("space", "play/pause"), ("n/p", "track"),
+                ("tab", "pages"), (":", "palette"), ("?", "keys"), ("space", "play/pause"), ("n/p", "track"),
                 ("←/→", "seek 5s"), ("w", "weather"), ("c", "city"), ("t", "theme"), ("q", "quit"),
             ])
     elif page == "focus":
@@ -2701,8 +3536,8 @@ def render(term: C.RawTerminal, pal: dict, ui: dict) -> None:
         else:
             render_focus(f, pal, theme, ui["timers"], time.time(), ui.get("stats"), None)
             draw_footer(f, pal, theme, [
-                ("space", "start/pause"), ("r", "reset"), ("s", "skip"), ("a", "auto"),
-                ("+/-", "1 min"), ("c", "settings"), ("f", "zen"), ("1/2/3", "timer"),
+                ("space", "start/pause"), ("s", "skip"), ("t", "task"), ("d/n/v", "desk"),
+                ("c", "settings"), ("f", "zen"), ("1/2/3", "timer"), (":", "palette"),
                 ("?", "keys"), ("tab", "pages"), ("q", "quit"),
             ])
     elif page == "notes":
@@ -2713,17 +3548,34 @@ def render(term: C.RawTerminal, pal: dict, ui: dict) -> None:
                                      slot=slot, slot_count=slot_count,
                                      find_query=str(ui.get("find_query", "")),
                                      find_active=bool(ui.get("find_active")),
-                                     find_idx=int(ui.get("find_idx", 0)))
+                                     find_idx=int(ui.get("find_idx", 0)),
+                                     slot_name=note_name(slot),
+                                     preview=bool(ui.get("note_preview")))
         ui["top_line"] = top_line
         ui["cur_row"], ui["cur_col"] = cur
-        if ui.get("find_active"):
+        if ui.get("note_prompt_mode"):
+            mode = str(ui.get("note_prompt_mode"))
+            label = note_name(slot) or f"note {slot + 1}"
+            draw_note_prompt(f, pal, theme, mode, str(ui.get("note_prompt_value", "")), label,
+                             3, f.h - 1, 2, f.w - 3)
+            if mode == "rename":
+                draw_footer(f, pal, theme, [("type", "name"), ("enter", "save"), ("esc", "cancel")])
+            else:
+                draw_footer(f, pal, theme, [("enter/y", "delete"), ("esc", "cancel")])
+        elif ui.get("find_active"):
             draw_footer(f, pal, theme, [
                 ("type", "search"), ("enter", "next match"), ("esc", "close find"), ("ctrl+s", "save"),
             ])
+        elif ui.get("note_preview"):
+            draw_footer(f, pal, theme, [
+                ("ctrl+g", "edit"), ("↑/↓", "scroll"), ("ctrl+e", "export"), ("ctrl+r", "rename"),
+                ("ctrl+o/p", "notes"), ("esc", "dashboard"), ("tab", "pages"),
+            ])
         else:
             draw_footer(f, pal, theme, [
-                ("ctrl+s", "save"), ("ctrl+f", "find"), ("ctrl+l", "check"), ("ctrl+n", "new"),
-                ("ctrl+o/p", "notes"), ("ctrl+k", "keys"), ("tab", "pages"), ("ctrl+q", "quit"),
+                ("ctrl+s", "save"), ("ctrl+f", "find"), ("ctrl+l", "check"), ("ctrl+g", "preview"),
+                ("ctrl+r", "rename"), ("ctrl+x", "delete"), ("ctrl+n", "new"), ("ctrl+o/p", "notes"),
+                ("tab", "pages"),
             ])
     else:
         render_keys(f, pal, theme, ui)
@@ -2741,6 +3593,10 @@ def render(term: C.RawTerminal, pal: dict, ui: dict) -> None:
                 ("/", "search"), ("↑/↓", "scroll"), ("pgup/pgdn", "page"), ("home/end", "top/bottom"),
                 ("tab", "pages"), ("?/esc/q", "back"), ("ctrl+q", "quit"),
             ])
+    if ui.get("palette_active") and page != "notes":
+        draw_palette(f, pal, theme, str(ui.get("palette_value", "")), 3, f.h - 1, 2, f.w - 3)
+    if ui.get("toast") and time.time() < float(ui.get("toast_until", 0.0)):
+        draw_toast(f, pal, theme, str(ui.get("toast", "")))
     f.flush(term)
 
 
@@ -2799,6 +3655,48 @@ def note_handle_key(ui: dict, key: str) -> str | None:
             ui["find_query"] = str(ui.get("find_query", "")) + key
             ui["find_idx"] = 0
             jump_to_match(ui)
+        return None
+    if ui.get("note_preview"):
+        if key == "esc":
+            ui["note_preview"] = False
+        elif key in ("ctrl-q", "ctrl-c"):
+            return "quit"
+        elif key == "tab":
+            return "next-page"
+        elif key == "shift-tab":
+            return "prev-page"
+        elif key == "ctrl-t":
+            return "toggle-theme"
+        elif key == "ctrl-k":
+            return "keys"
+        elif key == "ctrl-g":
+            return "toggle-preview"
+        elif key == "ctrl-e":
+            return "export-notes"
+        elif key == "ctrl-r":
+            return "rename-note"
+        elif key == "ctrl-x":
+            return "delete-note"
+        elif key == "ctrl-s":
+            return "save"
+        elif key == "ctrl-n":
+            return "new-note"
+        elif key == "ctrl-o":
+            return "next-note"
+        elif key == "ctrl-p":
+            return "prev-note"
+        elif key in ("up", "k"):
+            ui["top_line"] = max(0, int(ui.get("top_line", 0)) - 1)
+        elif key in ("down", "j"):
+            ui["top_line"] = int(ui.get("top_line", 0)) + 1
+        elif key == "pageup":
+            ui["top_line"] = max(0, int(ui.get("top_line", 0)) - 10)
+        elif key == "pagedown":
+            ui["top_line"] = int(ui.get("top_line", 0)) + 10
+        elif key == "home":
+            ui["top_line"] = 0
+        elif key == "end":
+            ui["top_line"] = 10 ** 9
         return None
     if key == "space":
         note_insert(ui, " ")
@@ -2883,6 +3781,14 @@ def note_handle_key(ui: dict, key: str) -> str | None:
         return "next-note"
     elif key == "ctrl-p":
         return "prev-note"
+    elif key == "ctrl-g":
+        return "toggle-preview"
+    elif key == "ctrl-r":
+        return "rename-note"
+    elif key == "ctrl-x":
+        return "delete-note"
+    elif key == "ctrl-e":
+        return "export-notes"
     elif key == "pageup":
         ui["cur_row"] = max(0, row - 10)
         ui["cur_col"] = min(col, len(lines[ui["cur_row"]]))
@@ -2900,6 +3806,12 @@ def notify(title: str, body: str) -> None:
             subprocess.Popen(["notify-send", title, body], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             pass
+
+
+def set_toast(ui: dict, msg: str, secs: float = 3.5) -> None:
+    if msg:
+        ui["toast"] = msg
+        ui["toast_until"] = time.time() + secs
 
 
 def save_notes_if_dirty(ui: dict) -> None:
@@ -2923,6 +3835,9 @@ def open_note_slot(ui: dict, target: int) -> None:
     ui["find_query"] = ""
     ui["find_idx"] = 0
     ui["find_total"] = 0
+    ui["note_preview"] = False
+    ui["note_prompt_mode"] = None
+    ui["note_prompt_value"] = ""
     save_note_tab(target)
 
 
@@ -2938,6 +3853,8 @@ def switch_page(ui: dict, page: str) -> None:
         ui["keys_query"] = ""
     if page != "notes":
         ui["find_active"] = False
+        ui["note_prompt_mode"] = None
+        ui["note_prompt_value"] = ""
     if page != "dashboard":
         ui["city_prompt"] = False
     if page != "focus":
@@ -2952,6 +3869,11 @@ def main() -> int:
     refresh_weather(False)
     threading.Thread(target=stats_worker, daemon=True).start()
     timers = load_timers()
+    dnd_before = bool(timers["pomodoro"].get("dnd_auto"))
+    sync_focus_dnd(timers)
+    if bool(timers["pomodoro"].get("dnd_auto")) != dnd_before:
+        save_timers(timers)
+    refresh_desk(True)
     stats = load_stats()
     if sync_stats_from_timers(stats, timers):
         save_stats(stats)
@@ -2990,6 +3912,13 @@ def main() -> int:
         "settings_idx": 0,
         "city_prompt": False,
         "city_value": "",
+        "palette_active": False,
+        "palette_value": "",
+        "toast": "",
+        "toast_until": 0.0,
+        "note_preview": False,
+        "note_prompt_mode": None,
+        "note_prompt_value": "",
     }
     stop = {"flag": False}
 
@@ -3029,6 +3958,77 @@ def main() -> int:
                 # input
                 for key in keys:
                     dirty = True
+                    if ui.get("palette_active"):
+                        if key == "esc":
+                            ui["palette_active"] = False
+                            ui["palette_value"] = ""
+                        elif key in ("ctrl-c", "ctrl-q"):
+                            ui["palette_active"] = False
+                            ui["palette_value"] = ""
+                        elif key == "enter":
+                            msg, tchanged = palette_execute(str(ui.get("palette_value", "")), timers, ui, now_wall)
+                            ui["palette_active"] = False
+                            ui["palette_value"] = ""
+                            if tchanged:
+                                save_timers(timers)
+                                save_stats(stats)
+                            set_toast(ui, msg, 4.5)
+                        elif key == "backspace":
+                            ui["palette_value"] = str(ui.get("palette_value", ""))[:-1]
+                        elif key == "ctrl-u":
+                            ui["palette_value"] = ""
+                        elif key == "space":
+                            val = str(ui.get("palette_value", "")) + " "
+                            if len(val) < 140:
+                                ui["palette_value"] = val
+                        elif len(key) == 1 and ord(key) >= 32:
+                            val = str(ui.get("palette_value", "")) + key
+                            if len(val) < 140:
+                                ui["palette_value"] = val
+                        continue
+                    if key == ":" and ui["page"] != "notes" and not ui.get("zen") \
+                            and not ui.get("city_prompt") and not ui.get("settings_open") \
+                            and not (ui["page"] == "keys" and ui.get("keys_search")):
+                        ui["palette_active"] = True
+                        ui["palette_value"] = ""
+                        continue
+                    if ui["page"] == "notes" and ui.get("note_prompt_mode"):
+                        mode = ui.get("note_prompt_mode")
+                        if key in ("ctrl-c", "ctrl-q"):
+                            stop["flag"] = True
+                            save_notes_if_dirty(ui)
+                            break
+                        if key == "esc":
+                            ui["note_prompt_mode"] = None
+                            ui["note_prompt_value"] = ""
+                        elif mode == "delete":
+                            if key in ("enter", "y", "Y"):
+                                slot = int(ui.get("note_slot", 0))
+                                ui["dirty"] = False
+                                ui["find_active"] = False
+                                _slots, target = delete_note_slot(slot)
+                                open_note_slot(ui, target)
+                                set_toast(ui, f"deleted note {slot + 1}")
+                        elif mode == "rename":
+                            if key == "enter":
+                                slot = int(ui.get("note_slot", 0))
+                                set_note_name(slot, str(ui.get("note_prompt_value", "")))
+                                ui["note_prompt_mode"] = None
+                                ui["note_prompt_value"] = ""
+                                set_toast(ui, "note renamed")
+                            elif key == "backspace":
+                                ui["note_prompt_value"] = str(ui.get("note_prompt_value", ""))[:-1]
+                            elif key == "ctrl-u":
+                                ui["note_prompt_value"] = ""
+                            elif key == "space":
+                                val = str(ui.get("note_prompt_value", "")) + " "
+                                if len(val) <= 32:
+                                    ui["note_prompt_value"] = val
+                            elif len(key) == 1 and ord(key) >= 32:
+                                val = str(ui.get("note_prompt_value", "")) + key
+                                if len(val) <= 32:
+                                    ui["note_prompt_value"] = val
+                        continue
                     if ui["page"] == "notes":
                         action = note_handle_key(ui, key)
                         if action == "save":
@@ -3058,6 +4058,25 @@ def main() -> int:
                             pos = slots.index(cur_slot) if cur_slot in slots else 0
                             step = 1 if action == "next-note" else -1
                             open_note_slot(ui, slots[(pos + step) % len(slots)])
+                        elif action == "toggle-preview":
+                            save_notes_if_dirty(ui)
+                            ui["note_preview"] = not bool(ui.get("note_preview"))
+                            ui["top_line"] = 0
+                        elif action == "rename-note":
+                            slot = int(ui.get("note_slot", 0))
+                            ui["note_prompt_mode"] = "rename"
+                            ui["note_prompt_value"] = note_name(slot)
+                        elif action == "delete-note":
+                            ui["note_prompt_mode"] = "delete"
+                            ui["note_prompt_value"] = ""
+                        elif action == "export-notes":
+                            save_notes_if_dirty(ui)
+                            path = export_notes()
+                            if path:
+                                set_toast(ui, f"exported notes → {path}", 5.0)
+                                notify("ryu-board", f"notes exported to {path}")
+                            else:
+                                set_toast(ui, "export failed")
                         elif action == "quit":
                             save_notes_if_dirty(ui)
                             stop["flag"] = True
@@ -3104,7 +4123,7 @@ def main() -> int:
                             idx = PAGES.index(ui["page"])
                             switch_page(ui, PAGES[(idx + (1 if key == "tab" else -1)) % len(PAGES)])
                             continue
-                        if key == "t":
+                        if key in ("t", "ctrl-t"):
                             ui["theme"] = "brutal" if ui["theme"] == "glass" else "glass"
                             save_theme(ui["theme"])
                             continue
@@ -3203,7 +4222,7 @@ def main() -> int:
                         idx = PAGES.index(ui["page"])
                         switch_page(ui, PAGES[(idx + (1 if key == "tab" else -1)) % len(PAGES)])
                         continue
-                    if key == "t":
+                    if key == "ctrl-t":
                         ui["theme"] = "brutal" if ui["theme"] == "glass" else "glass"
                         save_theme(ui["theme"])
                         continue
@@ -3230,26 +4249,55 @@ def main() -> int:
                         elif key == "c":
                             ui["city_prompt"] = True
                             ui["city_value"] = city_setting()
+                        elif key == "t":
+                            ui["theme"] = "brutal" if ui["theme"] == "glass" else "glass"
+                            save_theme(ui["theme"])
                     elif ui["page"] == "focus":
                         if key == "?":
                             switch_page(ui, "keys")
                         elif key == "c":
                             ui["settings_open"] = True
                             ui["settings_idx"] = 0
+                        elif key == "t":
+                            tasks = load_tasks()
+                            if not tasks:
+                                set_toast(ui, "no open checklist tasks in notes")
+                            else:
+                                ensure_task(timers, tasks)
+                                task = cycle_task(timers, 1, tasks)
+                                save_timers(timers)
+                                set_toast(ui, f"task · {task}")
+                        elif key in ("d", "n", "v"):
+                            refresh_desk(True)
+                            if key == "d":
+                                on = toggle_dnd()
+                                msg = f"do not disturb {'on' if on else 'off'}"
+                            elif key == "n":
+                                on = toggle_nightlight()
+                                msg = f"night light {'on' if on else 'off'}"
+                            else:
+                                muted = toggle_audio_mute()
+                                msg = f"audio {'muted' if muted else 'unmuted'}"
+                            refresh_desk(True)
+                            set_toast(ui, msg)
                         elif key in ("1", "2", "3"):
                             timers["mode"] = MODES[int(key) - 1]
+                            sync_focus_dnd(timers)
                             save_timers(timers)
                         elif key == "space":
                             toggle_timer(timers, now_wall)
+                            sync_focus_dnd(timers)
                             save_timers(timers)
                         elif key == "s" and timers["mode"] == "pomodoro":
                             skip_pomodoro(timers, now_wall)
+                            sync_focus_dnd(timers)
                             save_timers(timers)
                         elif key == "a" and timers["mode"] == "pomodoro":
                             timers["pomodoro"]["auto"] = not bool(timers["pomodoro"].get("auto"))
                             save_timers(timers)
                         elif key == "r":
                             reset_timer(timers)
+                            sync_focus_dnd(timers)
                             save_timers(timers)
                         elif key in ("+", "="):
                             adjust_timer(timers, 60.0, now_wall)
@@ -3286,8 +4334,14 @@ def main() -> int:
                         if WEATHER["fetching"] or WEATHER["data"] is not None:
                             dirty = True
 
+                desk_before = (DESK.get("dnd"), DESK.get("night"), DESK.get("muted"))
+                refresh_desk(False)
+                if desk_before != (DESK.get("dnd"), DESK.get("night"), DESK.get("muted")):
+                    dirty = True
+
                 completed = tick_timers(timers, now_wall, stats)
                 if completed:
+                    sync_focus_dnd(timers)
                     for msg in completed:
                         notify("ryu-board", msg)
                     sys.stdout.write("\a")
@@ -3316,6 +4370,7 @@ def main() -> int:
     finally:
         STOP.set()
         save_notes_if_dirty(ui)
+        sync_focus_dnd(timers)
         save_timers(timers)
         save_stats(stats)
     return 0

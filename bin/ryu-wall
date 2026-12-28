@@ -8,12 +8,19 @@
 #   ryu-wall --next | --prev step through your wallpapers
 #   ryu-wall --auto 20       change every 20 minutes (remembered across logins)
 #   ryu-wall --auto off      stop auto-change
+#   ryu-wall --auto-menu     pick a slideshow interval preset (5m/15m/30m/1h/2h/4h/off)
+#   ryu-wall --fav           picker shows only starred wallpapers (Alt+A toggles)
+#   ryu-wall --favorite <f>  star / unstar a wallpaper (Alt+F in the picker)
+#   ryu-wall --favorites     list starred wallpapers
 #   ryu-wall --restore       re-apply the last wallpaper (used at login)
 #   ryu-wall --cache         build all thumbnails + palette swatches now
 #   ryu-wall --current       print the current wallpaper path
 #   ryu-wall --set <file>    apply a specific image or video
+#   ryu-wall --sync-palette [dark|light]  derive a palette from the current wallpaper
 # Animated wallpapers: .gif plays through awww; .mp4/.webm/.mkv play through mpvpaper
 # when it is installed. Thumbnails for picker entries carry a 6-swatch palette strip.
+# Picker: Enter apply · Alt+R random · Alt+S sort · Alt+F star · Alt+A favorites only ·
+#         Alt+C sync palette from current wallpaper · Alt+T slideshow interval.
 WALL_DIR="${WALL_DIR:-$HOME/Pictures/Wallpapers}"
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 REPO="$(cd "$(dirname "$SELF")/.." && pwd)"
@@ -23,8 +30,12 @@ META="$CACHE/meta-v2"
 AUTO="$CACHE/auto"
 PIDF="$CACHE/auto.pid"
 SORT_FILE="$CACHE/sort"
+FAV_FILE="$CACHE/favorites"
 PALETTE="$REPO/theme/palette.env"
 mkdir -p "$THUMBS" "$META" "$WALL_DIR"
+WALL_DIR="$(cd "$WALL_DIR" && pwd -P)"
+FAV_ONLY=0
+CACHE_ONLY=0
 
 IM="$(command -v magick || command -v convert)"
 FFMPEG="$(command -v ffmpeg || true)"
@@ -48,6 +59,74 @@ is_video() {
 }
 
 is_gif() { case "${1,,}" in *.gif) return 0 ;; esac; return 1; }
+
+# ---- favorites / starred wallpapers ----
+is_fav() {
+  [ -f "$FAV_FILE" ] && grep -Fxq -- "$1" "$FAV_FILE"
+  return $?
+}
+toggle_fav() {
+  local file="$1" tmp
+  mkdir -p "$CACHE"
+  if is_fav "$file"; then
+    grep -Fxv -- "$file" "$FAV_FILE" > "$FAV_FILE.tmp.$$" || true
+    mv -f "$FAV_FILE.tmp.$$" "$FAV_FILE"
+    printf 'unstarred %s\n' "${file##*/}"
+  else
+    printf '%s\n' "$file" >> "$FAV_FILE"
+    tmp="$(sort -u "$FAV_FILE")"
+    printf '%s\n' "$tmp" > "$FAV_FILE.tmp.$$" && mv -f "$FAV_FILE.tmp.$$" "$FAV_FILE"
+    printf 'starred %s\n' "${file##*/}"
+  fi
+}
+list_favs() {
+  local f
+  [ -f "$FAV_FILE" ] || return 0
+  while IFS= read -r f; do
+    [ -n "$f" ] && [ -f "$f" ] && printf '%s\n' "$f"
+  done < "$FAV_FILE"
+}
+sync_palette_menu() {
+  local scheme="${1:-}" cur pick rows idx
+  cur="$(cat "$CACHE/current" 2>/dev/null)"
+  if [ -z "$cur" ] || [ ! -f "$cur" ]; then
+    notify-send "ryu-wall" "no wallpaper selected yet" 2>/dev/null
+    echo "ryu-wall: no wallpaper selected yet" >&2
+    return 1
+  fi
+  if [ "$scheme" != dark ] && [ "$scheme" != light ]; then
+    if command -v rofi >/dev/null 2>&1 && [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
+      rows=$'◆  dark · sync palette from current wallpaper\n◇  light · sync palette from current wallpaper\n   cancel'
+      idx="$(printf '%s\n' "$rows" | rofi -dmenu -i -no-custom -format i -p "sync palette" \
+        -mesg "$(basename "$cur")" -theme "$HOME/.config/rofi/ryu.rasi")" || return 0
+      case "$idx" in 0) scheme=dark ;; 1) scheme=light ;; *) return 0 ;; esac
+    else
+      scheme=dark
+    fi
+  fi
+  "$REPO/bin/ryu-theme" wall --full "$scheme"
+}
+auto_preset_menu() {
+  local cur pick opts
+  cur="off"
+  [ -f "$AUTO" ] && cur="every $(cat "$AUTO") min"
+  if ! command -v rofi >/dev/null 2>&1 || [ -z "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
+    echo "auto-change: $cur"
+    return 0
+  fi
+  opts=$'5 minutes\n15 minutes\n30 minutes\n1 hour\n2 hours\n4 hours\noff'
+  pick="$(printf '%s\n' "$opts" | rofi -dmenu -i -no-custom -p "wallpaper interval" \
+    -mesg "auto-change: $cur" -theme "$HOME/.config/rofi/ryu.rasi")" || return 0
+  case "$pick" in
+    "5 minutes")  "$SELF" --auto 5 ;;
+    "15 minutes") "$SELF" --auto 15 ;;
+    "30 minutes") "$SELF" --auto 30 ;;
+    "1 hour")     "$SELF" --auto 60 ;;
+    "2 hours")    "$SELF" --auto 120 ;;
+    "4 hours")    "$SELF" --auto 240 ;;
+    off)          "$SELF" --auto off ;;
+  esac
+}
 
 apply() {
   local file="$1" rc=0
@@ -93,6 +172,18 @@ start_auto() {
   [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF")" 2>/dev/null && return 0
   (setsid "$SELF" --auto-loop >/dev/null 2>&1 &)
 }
+
+case "${1:-}" in
+  --favorites|--fav-list)
+    list_favs; exit 0 ;;
+  --favorite|--star)
+    [ -n "${2:-}" ] && [ -f "$2" ] || { echo "usage: ryu-wall --favorite <file>" >&2; exit 1; }
+    toggle_fav "$(readlink -f "$2")"; exit 0 ;;
+  --sync-palette)
+    sync_palette_menu "${2:-}"; exit $? ;;
+  --auto-menu)
+    auto_preset_menu; exit 0 ;;
+esac
 
 # ---- login path: nothing slow here ----
 if [ "${1:-}" = "--restore" ]; then
@@ -140,6 +231,10 @@ if [ "${1:-}" = "--sort" ]; then
   if ! set_sort "${2:-}"; then echo "usage: ryu-wall --sort compat|name" >&2; exit 2; fi
   shift 2
 fi
+for arg in "$@"; do
+  [ "$arg" = "--fav" ] && FAV_ONLY=1
+  [ "$arg" = "--cache" ] && CACHE_ONLY=1
+done
 REST_ARGS=("$@")
 
 # ---- collect wallpapers (static + gif; videos only when mpvpaper can play them) ----
@@ -150,6 +245,11 @@ is_image() {
 mapfile -t files < <(find "$WALL_DIR" -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.gif' \) | sort)
 if [ -n "$MPVPAPER" ]; then
   mapfile -t -O "${#files[@]}" files < <(find "$WALL_DIR" -maxdepth 1 -type f \( -iname '*.mp4' -o -iname '*.webm' -o -iname '*.mkv' \) | sort)
+fi
+if [ "$FAV_ONLY" = 1 ]; then
+  fav_files=()
+  for f in "${files[@]}"; do is_fav "$f" && fav_files+=("$f"); done
+  files=("${fav_files[@]}")
 fi
 n=${#files[@]}
 cur="$(cat "$CACHE/current" 2>/dev/null)"
@@ -165,7 +265,18 @@ case "${1:-}" in
   --prev) [ "$n" -gt 0 ] || { notify-send "ryu-wall" "No images in $WALL_DIR"; exit 1; }; apply "${files[(curidx - 1 + n) % n]}"; exit 0 ;;
 esac
 
-if [ "$n" -eq 0 ]; then notify-send "ryu-wall" "Put images in $WALL_DIR"; exit 1; fi
+if [ "$n" -eq 0 ]; then
+  if [ "$FAV_ONLY" = 1 ]; then
+    if [ "$CACHE_ONLY" = 1 ]; then
+      echo "thumbnails ready (0 images, $(sort_mode) sort)"
+      exit 0
+    fi
+    notify-send "ryu-wall" "No starred wallpapers (Alt+F stars one in the picker)" 2>/dev/null
+    echo "no starred wallpapers yet (use: ryu-wall --favorite <file>)"
+    exit 0
+  fi
+  notify-send "ryu-wall" "Put images in $WALL_DIR"; exit 1
+fi
 
 # thumbnail path from the file path (pure bash); regenerate when the image is newer
 key_of() {
@@ -250,7 +361,7 @@ if [ ${#todo[@]} -gt 0 ]; then
     printf '%s\0' "${todo[@]}" | xargs -0 -P"$jobs" -n1 bash -c 'build_one "$1"' _
   fi
 fi
-[ "${1:-}" = "--cache" ] && { echo "thumbnails ready ($n images, $(sort_mode) sort)"; exit 0; }
+[ "$CACHE_ONLY" = 1 ] && { echo "thumbnails ready ($n images, $(sort_mode) sort)"; exit 0; }
 
 # ---- sort displayed wallpapers: compatible with active palette, or by name ----
 if [ "$(sort_mode)" = compat ] && command -v python3 >/dev/null 2>&1; then
@@ -325,6 +436,7 @@ entries() {
   for i in "${!files[@]}"; do
     f="${files[i]}"; name="${f##*/}"; name="${name%.*}"
     if is_video "$f"; then name="▶ $name"; elif is_gif "$f"; then name="◈ $name"; fi
+    if is_fav "$f"; then name="★ $name"; fi
     [ "$i" -eq "$curidx" ] && name="● $name"
     thumb_of "$f"
     printf '%s\0icon\x1f%s\n' "$name" "$THUMB"
@@ -343,9 +455,11 @@ else theme=(-theme "$HOME/.config/rofi/wall-strip.rasi" -theme-str "element-icon
 
 smode="$(sort_mode)"
 now="${cur##*/}"; now="${now%.*}"
+favlabel="off"; [ "$FAV_ONLY" = 1 ] && favlabel="on"
 idx="$(entries | rofi -dmenu -i -show-icons -format i -p "wallpaper" -selected-row "$curidx" \
-  -kb-custom-1 "Alt+r" -kb-custom-2 "Alt+s" \
-  -mesg "now  ${now:-none}     ·     enter apply     ·     alt+r random     ·     alt+s sort: $smode     ·     $n wallpapers" \
+  -kb-custom-1 "Alt+r" -kb-custom-2 "Alt+s" -kb-custom-3 "Alt+f" -kb-custom-4 "Alt+a" \
+  -kb-custom-5 "Alt+c" -kb-custom-6 "Alt+t" \
+  -mesg "now ${now:-none} · enter apply · alt+r random · alt+s sort: $smode · alt+f star · alt+a stars only: $favlabel · alt+c palette · alt+t auto · $n wallpapers" \
   "${theme[@]}")"
 rc=$?
 if [ "$rc" -eq 10 ]; then exec "$SELF" --random; fi
@@ -353,5 +467,22 @@ if [ "$rc" -eq 11 ]; then
   if [ "$smode" = compat ]; then set_sort name; else set_sort compat; fi
   exec "$SELF" "${REST_ARGS[@]}"
 fi
+if [ "$rc" -eq 12 ]; then
+  if [[ "$idx" =~ ^[0-9]+$ ]] && [ -n "${files[$idx]:-}" ]; then
+    toggle_fav "${files[$idx]}"
+  fi
+  exec "$SELF" "${REST_ARGS[@]}"
+fi
+if [ "$rc" -eq 13 ]; then
+  next_args=()
+  for arg in "${REST_ARGS[@]}"; do
+    [ "$arg" = "--fav" ] && continue
+    next_args+=("$arg")
+  done
+  if [ "$FAV_ONLY" = 1 ]; then exec "$SELF" "${next_args[@]}"; fi
+  exec "$SELF" "${next_args[@]}" --fav
+fi
+if [ "$rc" -eq 14 ]; then sync_palette_menu; exit $?; fi
+if [ "$rc" -eq 15 ]; then auto_preset_menu; exit 0; fi
 [ -z "$idx" ] && exit 0
 apply "${files[$idx]}"

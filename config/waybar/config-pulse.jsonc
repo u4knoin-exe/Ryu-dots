@@ -6,7 +6,7 @@
   "spacing": 0,
   "modules-left": ["custom/ws1", "custom/ws2", "custom/ws3", "custom/ws4", "custom/ws5", "custom/ws6", "custom/ws7", "custom/ws8", "custom/ws9", "hyprland/window"],
   "modules-center": ["clock", "custom/media"],
-  "modules-right": ["custom/activity", "network", "wireplumber", "battery", "tray"],
+  "modules-right": ["custom/weather", "hyprland/language", "custom/dnd", "custom/night", "custom/activity", "network", "wireplumber", "battery", "tray"],
 
   "custom/ws1": {
     "exec": "~/.local/bin/ryu-ws 1", "return-type": "json", "format": "{}", "signal": 8, "interval": "once",
@@ -83,6 +83,7 @@
     "format-alt": "󰃭  {:%a %d %b %Y}",
     "tooltip-format": "<tt>{calendar}</tt>",
     "calendar": { "mode": "month" },
+    "on-click": "~/.local/bin/ryu-board",
     "on-click-right": "~/.local/bin/ryu-center"
   },
 
@@ -97,6 +98,45 @@
     "on-click-middle": "playerctl previous",
     "on-scroll-up": "playerctl position 5+",
     "on-scroll-down": "playerctl position 5-"
+  },
+
+  "custom/weather": {
+    "exec": "~/.local/bin/ryu-weather",
+    "return-type": "json",
+    "format": "{}",
+    "interval": 900,
+    "tooltip": true,
+    "on-click": "~/.local/bin/ryu-board",
+    "on-click-right": "~/.local/bin/ryu-center"
+  },
+
+  "hyprland/language": {
+    "format": "󰌌 {short}",
+    "tooltip": true,
+    "on-click": "~/.local/bin/ryu-center",
+    "on-click-right": "~/.local/bin/ryu-board"
+  },
+
+  "custom/dnd": {
+    "exec": "~/.local/bin/ryu-status dnd",
+    "return-type": "json",
+    "format": "{}",
+    "interval": 5,
+    "signal": 4,
+    "tooltip": true,
+    "on-click": "~/.local/bin/ryu-status dnd toggle; pkill -RTMIN+4 -x waybar || true",
+    "on-click-right": "~/.local/bin/ryu-center"
+  },
+
+  "custom/night": {
+    "exec": "~/.local/bin/ryu-status night",
+    "return-type": "json",
+    "format": "{}",
+    "interval": 10,
+    "signal": 5,
+    "tooltip": true,
+    "on-click": "~/.local/bin/ryu-status night toggle; pkill -RTMIN+5 -x waybar || true",
+    "on-click-right": "~/.local/bin/ryu-center"
   },
 
   "custom/activity": {

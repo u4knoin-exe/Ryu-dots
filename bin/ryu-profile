@@ -1,0 +1,289 @@
+#!/usr/bin/env bash
+# ryu-profile: switch a whole desk scene (palette, wallpaper, bar style, shader, animations, layout, lock).
+#   ryu-profile                   list profiles
+#   ryu-profile apply <name>      apply a profile (also: ryu-profile <name>)
+#   ryu-profile save <name>       save the current desk state as a profile
+#   ryu-profile show <name>       print a profile's fields
+#   ryu-profile delete <name>     remove a saved profile
+#   ryu-profile menu              pick a profile with rofi
+# Built-ins: work, focus, night (a saved profile with the same name overrides it).
+# Profiles live in ~/.config/ryu/profiles/<name>.conf and switch with a snapshot first.
+set -u
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+REPO="$(cd "$(dirname "$SELF")/.." && pwd)"
+BIN="$REPO/bin"
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}"
+PROFILES="$CONF/ryu/profiles"
+PAL_FILE="$REPO/theme/palette.env"
+P_palette=""; P_wallpaper=""; P_bar_style=""; P_bar_mode=""
+P_shader=""; P_animations=""; P_layout=""; P_lock=""
+
+usage() { sed -n '2,12p' "$SELF" | sed 's/^# \{0,1\}//'; }
+
+valid_name() {
+  case "${1:-}" in ''|*[!A-Za-z0-9._-]*|.*) return 1 ;; esac
+  return 0
+}
+
+load_builtin() {
+  P_palette=""; P_wallpaper="keep"; P_bar_style=""; P_bar_mode=""; P_shader=""
+  P_animations=""; P_layout=""; P_lock=""
+  case "$1" in
+    work)
+      P_palette="mono"; P_bar_style="full"; P_bar_mode="always"
+      P_shader="off"; P_animations="snappy"; P_layout="dwindle"; P_lock="hyprlock" ;;
+    focus)
+      P_palette="amoled"; P_bar_style="minimal"; P_bar_mode="auto"
+      P_shader="paper"; P_animations="off"; P_layout="dwindle"; P_lock="hyprlock" ;;
+    night)
+      P_palette="ember"; P_bar_style="pulse"; P_bar_mode="auto"
+      P_shader="off"; P_animations="smooth"; P_layout="dwindle"; P_lock="hyprlock" ;;
+    *) return 1 ;;
+  esac
+  return 0
+}
+
+read_profile_file() {
+  local file="$1" k v
+  P_palette=""; P_wallpaper=""; P_bar_style=""; P_bar_mode=""
+  P_shader=""; P_animations=""; P_layout=""; P_lock=""
+  [ -r "$file" ] || return 1
+  while IFS='=' read -r k v || [ -n "$k" ]; do
+    v="${v%$'\r'}"
+    case "$k" in
+      palette)    P_palette="$v" ;;
+      wallpaper)  P_wallpaper="$v" ;;
+      bar_style)  P_bar_style="$v" ;;
+      bar_mode)   P_bar_mode="$v" ;;
+      shader)     P_shader="$v" ;;
+      animations) P_animations="$v" ;;
+      layout)     P_layout="$v" ;;
+      lock)       P_lock="$v" ;;
+    esac
+  done < "$file"
+  return 0
+}
+
+load_profile() {
+  local name="${1:-}"
+  valid_name "$name" || return 1
+  if [ -f "$PROFILES/$name.conf" ]; then
+    read_profile_file "$PROFILES/$name.conf" || return 1
+    return 0
+  fi
+  load_builtin "$name"
+}
+
+profile_source() {
+  local name="$1"
+  if [ -f "$PROFILES/$name.conf" ]; then printf 'custom'; else printf 'built-in'; fi
+}
+
+profile_summary() {
+  local name="$1" src
+  load_profile "$name" || return 1
+  src="$(profile_source "$name")"
+  printf '%-12s %-10s palette=%s bar=%s/%s shader=%s anim=%s layout=%s lock=%s\n' \
+    "$name" "($src)" "${P_palette:-keep}" "${P_bar_style:-keep}" "${P_bar_mode:-keep}" \
+    "${P_shader:-keep}" "${P_animations:-keep}" "${P_layout:-keep}" "${P_lock:-keep}"
+}
+
+list_profiles() {
+  local n seen=" " f base
+  for n in work focus night; do
+    profile_summary "$n"
+    seen="$seen$n "
+  done
+  if [ -d "$PROFILES" ]; then
+    for f in "$PROFILES"/*.conf; do
+      [ -f "$f" ] || continue
+      base="$(basename "$f" .conf)"
+      case "$seen" in *" $base "*) continue ;; esac
+      profile_summary "$base"
+    done
+  fi
+}
+
+show_profile() {
+  local name="${1:-}"
+  load_profile "$name" || { echo "ryu-profile: no such profile: ${name:-?}" >&2; return 1; }
+  printf 'name=%s\n' "$name"
+  printf 'palette=%s\n' "$P_palette"
+  printf 'wallpaper=%s\n' "$P_wallpaper"
+  printf 'bar_style=%s\n' "$P_bar_style"
+  printf 'bar_mode=%s\n' "$P_bar_mode"
+  printf 'shader=%s\n' "$P_shader"
+  printf 'animations=%s\n' "$P_animations"
+  printf 'layout=%s\n' "$P_layout"
+  printf 'lock=%s\n' "$P_lock"
+}
+
+run_step() { # label, command...
+  local label="$1"; shift
+  if "$@" >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "ryu-profile: warning: $label failed" >&2
+  return 1
+}
+
+resolve_wall() {
+  local w="${1:-}"
+  case "$w" in ''|keep|current) return 1 ;; esac
+  if [ -f "$w" ]; then printf '%s\n' "$w"; return 0; fi
+  if [ -f "$HOME/Pictures/Wallpapers/$w" ]; then printf '%s\n' "$HOME/Pictures/Wallpapers/$w"; return 0; fi
+  if [ -f "$REPO/wallpapers/$w" ]; then printf '%s\n' "$REPO/wallpapers/$w"; return 0; fi
+  return 1
+}
+
+apply_lock() {
+  local val="${1:-}" theme
+  [ -n "$val" ] || return 0
+  mkdir -p "$CONF/ryu"
+  case "$val" in
+    hyprlock)
+      printf 'hyprlock\n' > "$CONF/ryu/lock" ;;
+    qylock)
+      printf 'qylock\n' > "$CONF/ryu/lock" ;;
+    qylock:*)
+      printf 'qylock\n' > "$CONF/ryu/lock"
+      theme="${val#qylock:}"
+      if [ -n "$theme" ]; then
+        mkdir -p "$CONF/qylock"
+        printf '%s\n' "$theme" > "$CONF/qylock/theme"
+      fi ;;
+    keep)
+      return 0 ;;
+    *)
+      printf 'qylock\n' > "$CONF/ryu/lock"
+      mkdir -p "$CONF/qylock"
+      printf '%s\n' "$val" > "$CONF/qylock/theme" ;;
+  esac
+  return 0
+}
+
+apply_profile() {
+  local name="${1:-}" rc=0 wall
+  [ -n "$name" ] || { echo "usage: ryu-profile apply <name>" >&2; return 2; }
+  load_profile "$name" || { echo "ryu-profile: no such profile: $name" >&2; return 1; }
+
+  if [ -x "$BIN/ryu-snapshot" ]; then
+    "$BIN/ryu-snapshot" create "profile-$name" >/dev/null 2>&1 || true
+  fi
+  export RYU_THEME_NO_SNAPSHOT=1
+
+  if [ -n "$P_palette" ] && [ "$P_palette" != keep ]; then
+    case "$P_palette" in
+      wall|wall_full|full) ;;
+      *) [ -f "$REPO/theme/palettes/$P_palette.env" ] || { echo "ryu-profile: no such palette: $P_palette" >&2; return 1; } ;;
+    esac
+    [ -x "$BIN/ryu-theme" ] && run_step "palette $P_palette" "$BIN/ryu-theme" "$P_palette" || rc=1
+  fi
+
+  if wall="$(resolve_wall "$P_wallpaper")"; then
+    [ -x "$BIN/ryu-wall" ] && run_step "wallpaper" "$BIN/ryu-wall" --set "$wall" || rc=1
+  elif [ -n "$P_wallpaper" ] && [ "$P_wallpaper" != keep ]; then
+    echo "ryu-profile: wallpaper not found: $P_wallpaper" >&2
+  fi
+
+  if [ -n "$P_bar_style" ] && [ "$P_bar_style" != keep ] && [ -x "$BIN/ryu-bar" ]; then
+    run_step "bar style $P_bar_style" "$BIN/ryu-bar" style "$P_bar_style" || rc=1
+  fi
+  if [ -n "$P_bar_mode" ] && [ "$P_bar_mode" != keep ] && [ -x "$BIN/ryu-bar" ]; then
+    run_step "bar mode $P_bar_mode" "$BIN/ryu-bar" mode "$P_bar_mode" || rc=1
+  fi
+  if [ -n "$P_shader" ] && [ "$P_shader" != keep ] && [ -x "$BIN/ryu-shader" ]; then
+    run_step "shader $P_shader" "$BIN/ryu-shader" "$P_shader" || rc=1
+  fi
+  if [ -n "$P_animations" ] && [ "$P_animations" != keep ] && [ -x "$BIN/ryu-anim" ]; then
+    run_step "animations $P_animations" "$BIN/ryu-anim" "$P_animations" || rc=1
+  fi
+  if [ -n "$P_layout" ] && [ "$P_layout" != keep ] && [ -x "$BIN/ryu-layout" ]; then
+    run_step "layout $P_layout" "$BIN/ryu-layout" "$P_layout" || rc=1
+  fi
+  if [ -n "$P_lock" ] && [ "$P_lock" != keep ]; then
+    apply_lock "$P_lock" || rc=1
+  fi
+
+  if [ "${RYU_NO_NOTIFY:-0}" != 1 ] && command -v notify-send >/dev/null 2>&1; then
+    notify-send "profile" "$name · ${P_palette:-keep} · ${P_bar_style:-keep} bar" >/dev/null 2>&1 || true
+  fi
+  printf 'profile: %s · palette=%s bar=%s/%s shader=%s anim=%s layout=%s lock=%s\n' \
+    "$name" "${P_palette:-keep}" "${P_bar_style:-keep}" "${P_bar_mode:-keep}" \
+    "${P_shader:-keep}" "${P_animations:-keep}" "${P_layout:-keep}" "${P_lock:-keep}"
+  return "$rc"
+}
+
+save_profile() {
+  local name="${1:-}" tmp theme wall bar_style bar_mode shader anim layout lock_file lock theme_q
+  [ -n "$name" ] || { echo "usage: ryu-profile save <name>" >&2; return 2; }
+  valid_name "$name" || { echo "ryu-profile: invalid profile name: $name" >&2; return 2; }
+  mkdir -p "$PROFILES"
+  theme="$(sed -n 's/^theme=//p' "$PAL_FILE" 2>/dev/null | head -1)"; theme="${theme:-mono}"
+  wall="$(cat "$HOME/.cache/ryu-wall/current" 2>/dev/null || true)"; [ -n "$wall" ] || wall="keep"
+  bar_style="$(head -1 "$CONF/ryu/bar.style" 2>/dev/null || true)"; bar_style="${bar_style:-full}"
+  bar_mode="$(head -1 "$CONF/ryu/bar.mode" 2>/dev/null || true)"; bar_mode="${bar_mode:-auto}"
+  shader="$(head -1 "$CONF/ryu/shader.mode" 2>/dev/null || true)"; shader="${shader:-off}"
+  anim="$(sed -nE 's/^local preset *= *"([a-z]+)".*/\1/p' "$CONF/hypr/animations.lua" 2>/dev/null | head -1)"; anim="${anim:-smooth}"
+  layout="$(sed -nE 's/^    layout *= *"([a-z]+)".*/\1/p' "$CONF/hypr/look.lua" 2>/dev/null | head -1)"; layout="${layout:-dwindle}"
+  lock_file="$CONF/ryu/lock"
+  lock="hyprlock"
+  if [ -r "$lock_file" ]; then
+    lock="$(head -1 "$lock_file")"; lock="${lock:-hyprlock}"
+    if [ "$lock" = qylock ]; then
+      theme_q="$(head -1 "$CONF/qylock/theme" 2>/dev/null || true)"
+      if [ -n "$theme_q" ]; then lock="qylock:$theme_q"; fi
+    fi
+  fi
+  tmp="$PROFILES/.$name.conf.tmp.$$"
+  {
+    printf 'palette=%s\n' "$theme"
+    printf 'wallpaper=%s\n' "$wall"
+    printf 'bar_style=%s\n' "$bar_style"
+    printf 'bar_mode=%s\n' "$bar_mode"
+    printf 'shader=%s\n' "$shader"
+    printf 'animations=%s\n' "$anim"
+    printf 'layout=%s\n' "$layout"
+    printf 'lock=%s\n' "$lock"
+  } > "$tmp" && mv -f "$tmp" "$PROFILES/$name.conf" || { rm -f "$tmp"; echo "ryu-profile: could not save $name" >&2; return 1; }
+  printf 'saved profile: %s (%s)\n' "$name" "$PROFILES/$name.conf"
+}
+
+delete_profile() {
+  local name="${1:-}"
+  [ -n "$name" ] || { echo "usage: ryu-profile delete <name>" >&2; return 2; }
+  valid_name "$name" || { echo "ryu-profile: invalid profile name: $name" >&2; return 2; }
+  if [ ! -f "$PROFILES/$name.conf" ]; then
+    echo "ryu-profile: no saved profile named $name" >&2
+    return 1
+  fi
+  rm -f "$PROFILES/$name.conf"
+  printf 'deleted profile: %s\n' "$name"
+}
+
+menu_profiles() {
+  local rows name pick
+  if ! command -v rofi >/dev/null 2>&1 || [ -z "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
+    list_profiles
+    return 0
+  fi
+  rows=""
+  while IFS= read -r line; do
+    rows+="$line"$'\n'
+  done < <(list_profiles)
+  pick="$(printf '%s' "$rows" | rofi -dmenu -i -no-custom -theme "$HOME/.config/rofi/ryu.rasi" -p profile)" || return 0
+  name="${pick%%[[:space:]]*}"
+  [ -n "$name" ] && apply_profile "$name"
+}
+
+case "${1:-}" in
+  ''|list|ls)     list_profiles ;;
+  apply|use)      apply_profile "${2:-}" ;;
+  save|capture)   save_profile "${2:-}" ;;
+  show|cat)       show_profile "${2:-}" ;;
+  delete|rm)      delete_profile "${2:-}" ;;
+  menu)           menu_profiles ;;
+  -h|--help|help) usage ;;
+  -*)             echo "ryu-profile: unknown option $1" >&2; usage >&2; exit 2 ;;
+  *)              apply_profile "$1" ;;
+esac
