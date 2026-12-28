@@ -13,6 +13,12 @@ THEME_WALLS="$HOME/.cache/ryu-wall/themes"
 setkey() { if grep -q "^$1=" "$PAL"; then sed -i -E "s|^$1=.*|$1=$2|" "$PAL"; else printf '%s=%s\n' "$1" "$2" >> "$PAL"; fi; }
 palval() { sed -n "s/^$2=//p" "$1" | head -1; }
 
+# snapshot the current config before a palette change (best effort; undo with ryu-snapshot undo)
+snapshot() {
+  [ -x "$REPO/bin/ryu-snapshot" ] || return 0
+  "$REPO/bin/ryu-snapshot" theme >/dev/null 2>&1 || true
+}
+
 # wallpaper that belongs to a palette: the last one used with it, else a bundled match
 remember_wall() {
   local t="${1:-}" img
@@ -89,6 +95,7 @@ tint() {
 apply_wall() {
   local out
   out="$(tint)" || return 1
+  snapshot
   remember_wall "$(palval "$PAL" theme)"
   load_palette mono
   # shellcheck disable=SC2086
@@ -136,6 +143,7 @@ apply_wall_full() { # [dark|light]
     scheme=dark
   fi
 
+  snapshot
   mkdir -p "$REPO/theme/palettes" "$THEME_WALLS"
   cp -f "$tmp/dark.env" "$REPO/theme/palettes/$name_dark.env"
   cp -f "$tmp/light.env" "$REPO/theme/palettes/$name_light.env"
@@ -190,6 +198,7 @@ fi
 [ -n "$name" ] || exit 0
 if [ "$name" = wall ]; then apply_wall; exit $?; fi
 if [ "$name" = wall_full ]; then apply_wall_full; exit $?; fi
+snapshot
 remember_wall "$(palval "$PAL" theme)"
 load_palette "$name" || { echo "no such palette: $name" >&2; exit 1; }
 switch_wall "$name"

@@ -16,6 +16,14 @@ jobs:
           done
       - name: templates and palettes
         run: ./theme/check.sh
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: unit, render and PTY tests
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - name: snapshot roundtrip
+        run: bash tests/test_snapshot.sh
   installer-dry-run:
     runs-on: ubuntu-latest
     strategy:

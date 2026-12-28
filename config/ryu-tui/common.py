@@ -398,9 +398,10 @@ class Frame:
     paint an opaque glass backdrop even when the terminal itself is translucent.
     """
 
-    def __init__(self, w: int, h: int, bg: str | None = None):
+    def __init__(self, w: int, h: int, bg: str | None = None, row_bg: list[str] | None = None):
         self.w, self.h = w, h
         self.bg = bg
+        self.row_bg: list[str] | None = list(row_bg[:h]) if row_bg else None
         self.cell_bg: list[list[str | None]] | None = None
         self.parts: list[list[tuple[int, str]]] = [[] for _ in range(h)]
 
@@ -444,12 +445,14 @@ class Frame:
             color = self.cell_bg[row - 1][col - 1]
             if color:
                 return color
+        if self.row_bg is not None and 1 <= row <= len(self.row_bg):
+            return self.row_bg[row - 1]
         return self.bg
 
     def _bg_gap(self, row: int, start_col: int, length: int) -> str:
         if length <= 0:
             return ""
-        if self.bg is None and self.cell_bg is None:
+        if self.bg is None and self.cell_bg is None and self.row_bg is None:
             return " " * length
         out: list[str] = []
         pos = start_col
@@ -488,7 +491,7 @@ class Frame:
         return "".join(chunks)
 
     def compose(self) -> list[str]:
-        if self.bg is not None or self.cell_bg is not None:
+        if self.bg is not None or self.cell_bg is not None or self.row_bg is not None:
             return [self._compose_bg_row(row) for row in range(self.h)]
         out: list[str] = []
         for row in range(self.h):

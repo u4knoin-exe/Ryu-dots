@@ -148,6 +148,202 @@ if [ -f /etc/sddm.conf.d/11-qylock.conf ] && [ -f /etc/sddm.conf ] && sed -n '/^
   meh "/etc/sddm.conf sets its own login theme and overrides conf.d (remove its Current= line)"
 fi
 
+echo "keybinds"
+binds_src="$HOME/.config/hypr/binds.lua"
+[ -f "$binds_src" ] || binds_src="$REPO/config/hypr/binds.lua"
+if [ ! -f "$binds_src" ]; then
+  fail "binds.lua missing (run ./theme/apply.sh)"
+elif bind_report="$(python3 - "$binds_src" <<'PY'
+import re
+import sys
+
+lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+errors = []
+binds = []  # (line, chord, description)
+sections = set()
+section = None
+
+loop_re1 = re.compile(r'^for\s+([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)?)\s+in\s+ipairs\(\{([^}]*)\}\)\s+do$')
+loop_re2 = re.compile(r'^for\s+([A-Za-z_]\w*)\s*=\s*(-?\d+)\s*,\s*(-?\d+)\s+do$')
+section_re = re.compile(r'^-- ([a-z][a-z0-9 /-]*?)(?: \(.*\))?$')
+MODS = {"SUPER", "CTRL", "SHIFT", "ALT"}
+
+
+def first_arg(text, start):
+    depth = 0
+    quote = None
+    i = start
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in ('"', "'"):
+            quote = ch
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            if depth == 0:
+                break
+            depth -= 1
+        elif ch == "," and depth == 0:
+            break
+        i += 1
+    return text[start:i].strip()
+
+
+def eval_expr(expr, env):
+    parts = []
+    i = 0
+    while i < len(expr):
+        ch = expr[i]
+        if ch in " \t":
+            i += 1
+            continue
+        if expr[i:i + 2] == "..":
+            i += 2
+            continue
+        if ch in ('"', "'"):
+            q = ch
+            j = i + 1
+            buf = []
+            while j < len(expr):
+                if expr[j] == "\\" and j + 1 < len(expr):
+                    buf.append(expr[j + 1])
+                    j += 2
+                    continue
+                if expr[j] == q:
+                    break
+                buf.append(expr[j])
+                j += 1
+            parts.append("".join(buf))
+            i = j + 1
+            continue
+        m = re.match(r'[A-Za-z_]\w*', expr[i:])
+        if m:
+            name = m.group(0)
+            parts.append(env.get(name, name))
+            i += len(name)
+            continue
+        i += 1
+    return "".join(parts)
+
+
+def canonical(chord):
+    parts = [p.strip() for p in chord.split(" + ") if p.strip()]
+    mods = sorted({p.upper() for p in parts if p.upper() in MODS})
+    keys = [p for p in parts if p.upper() not in MODS]
+    return " + ".join(mods + keys)
+
+
+def record(lineno, line, env, need_desc=True):
+    m = re.search(r'hl\.bind\(', line)
+    if not m:
+        return
+    chord = eval_expr(first_arg(line, m.end()), env).strip()
+    if not chord:
+        errors.append(f"line {lineno}: could not read chord")
+        return
+    if section is None:
+        errors.append(f"line {lineno}: bind before any -- section comment")
+    desc = ""
+    dm = re.search(r'--\s*@\s*(.+?)\s*$', line)
+    if dm:
+        desc = dm.group(1).strip()
+    elif need_desc:
+        errors.append(f"line {lineno}: bind '{chord}' has no -- @ description")
+    binds.append((lineno, chord, desc))
+
+
+i = 0
+while i < len(lines):
+    line = lines[i]
+    stripped = line.strip()
+    lineno = i + 1
+    if stripped.startswith("for ") and stripped.endswith(" do"):
+        m1 = loop_re1.match(stripped)
+        m2 = loop_re2.match(stripped)
+        if not (m1 or m2):
+            errors.append(f"line {lineno}: unsupported loop header")
+            i += 1
+            continue
+        if m1:
+            var = m1.group(1).split(",")[-1].strip()
+            values = re.findall(r'["\']([^"\']*)["\']', m1.group(2))
+        else:
+            var = m2.group(1)
+            a, b = int(m2.group(2)), int(m2.group(3))
+            step = 1 if b >= a else -1
+            values = [str(v) for v in range(a, b + step, step)]
+        j = i + 1
+        body = []
+        while j < len(lines) and lines[j] != "end":
+            body.append((j + 1, lines[j]))
+            j += 1
+        if j >= len(lines):
+            errors.append(f"line {lineno}: loop has no matching end")
+            i += 1
+            continue
+        templates = 0
+        for bln, btxt in body:
+            if "hl.bind(" not in btxt:
+                continue
+            templates += 1
+            for val in values:
+                env = {"mod": "SUPER", var: val}
+                record(bln, btxt, env, need_desc=False)
+        k = j + 1
+        markers = 0
+        while k < len(lines):
+            st = lines[k].strip()
+            if st.startswith("-- keys:"):
+                markers += 1
+                k += 1
+                continue
+            if not st:
+                k += 1
+                continue
+            break
+        if markers < max(1, templates):
+            errors.append(f"line {lineno}: loop binds need -- keys: markers ({markers}/{templates})")
+        i = j + 1
+        continue
+    if line.startswith("-- ") and not stripped.startswith("-- keys:"):
+        m = section_re.match(line)
+        if m and m.group(1).strip() not in ("keys",):
+            section = m.group(1).strip()
+            sections.add(section)
+        i += 1
+        continue
+    if "hl.bind(" in line:
+        record(lineno, line, {"mod": "SUPER"})
+    i += 1
+
+seen = {}
+for lineno, chord, desc in binds:
+    seen.setdefault(canonical(chord), []).append((lineno, desc))
+for chord, items in seen.items():
+    if len(items) > 1:
+        where = ", ".join(f"line {ln}" + (f" ({d})" if d else "") for ln, d in items)
+        errors.append(f"duplicate chord '{chord}': {where}")
+
+if errors:
+    shown = "; ".join(errors[:6])
+    if len(errors) > 6:
+        shown += f" (+{len(errors) - 6} more)"
+    print(shown)
+    sys.exit(1)
+print(f"{len(binds)} binds in {len(sections)} sections, no duplicate chords")
+PY
+)"; then
+  ok "binds.lua: $bind_report"
+else
+  fail "binds.lua: $bind_report"
+fi
+
 echo "files"
 case ":$PATH:" in *":$HOME/.local/bin:"*) ok "local bin dir is on PATH" ;; *) fail "local bin dir is not on PATH (add it in .bashrc)" ;; esac
 unlinked=()

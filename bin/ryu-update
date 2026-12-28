@@ -15,6 +15,11 @@ if [ -n "$others" ]; then
   exit 1
 fi
 
+# snapshot user config + active palette before pulling and re-rendering
+if [ -x "$REPO/bin/ryu-snapshot" ]; then
+  "$REPO/bin/ryu-snapshot" update >/dev/null 2>&1 || echo "ryu-update: snapshot failed (continuing)" >&2
+fi
+
 saved=""
 if [ -n "$(git status --porcelain -- theme/palette.env)" ]; then
   saved="$(mktemp)"; cp theme/palette.env "$saved"

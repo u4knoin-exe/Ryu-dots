@@ -59,7 +59,7 @@ A Hyprland rice written in Lua, themed from one palette file, restorable on any 
 | **OSD** | square volume / brightness / mic popup (via Dunst) |
 | **Capture** | annotated screenshots (satty), screen recording, color picker |
 | **Now playing overlay** | `ryu-now`: a glass kitty overlay with half-block album art, large progress bar, controls, live cava bars and cached LRCLIB lyrics when available (`Super + Alt + M`) |
-| **Dashboard** | `ryu-board`: keyboard-first overlay with filled cards, clock/calendar, weather, now playing, CPU/GPU/temp system probes, a Pomodoro with cycles, long breaks, auto-start and a daily focus log, stopwatch, countdown, quick notes and a full all-keybinds sheet (`?`) parsed live from `binds.lua`; switch between glass and brutal card themes (`Super + Tab`) |
+| **Dashboard** | `ryu-board`: keyboard-first overlay with filled cards, clock/calendar, weather + 3-day forecast, now playing, CPU/GPU/temp system probes, a Pomodoro with cycles, long breaks, auto-start, a focus-history 7-day strip + streak and in-board settings, zen mode, quick notes (multi-note, checklists, search) and a full searchable all-keybinds sheet (`?`) parsed live from `binds.lua`; switch between glass and brutal card themes (`Super + Tab`) |
 | **Idle screensaver** | `ryu-saver`: full-screen idle scenes — clock, album art, cava, matrix, countdown and palette show; auto rotates, any key or click wakes it, the lock still fires on schedule |
 | **Screen shaders** | `ryu-shader`: static Hyprland `screen_shader` modes — paper/e-ink, CRT, film grain, bloom — picked from rofi or the control center and remembered across reloads (`Super + Shift + R`) |
 | **Boot splash** | `ryu-splash`: palette-matched Plymouth theme (script module, live password dialog, progress bar) plus a generated GRUB theme; preview or install with sudo |
@@ -197,6 +197,20 @@ Wallpapers follow the theme: `ryu-wall` remembers the last wallpaper you used wi
 
 Palettes live in `theme/palettes/*.env`. Copy one, change the colors, and it shows up in the menu. Switching re-renders Hyprland, Waybar, Kitty (live), Rofi, Dunst, Hyprlock, Starship, GTK, Qt, btop and flips the system dark/light setting.
 
+### Snapshots & rollback
+
+`ryu-snapshot` saves the Ryu-managed config trees (Hyprland, Waybar, Kitty, Rofi, Dunst, board/overlay config, palettes) plus `~/.local/share/ryu` and the active `theme/palette.env` into `~/.cache/ryu/snapshots/` (newest 10 kept, `RYU_SNAPSHOT_KEEP` overrides). `ryu-theme` snapshots automatically before a palette change and `ryu-update` snapshots before pulling and re-rendering, so a bad theme or update is one command away from being undone:
+
+```sh
+ryu-snapshot                 # save a snapshot now
+ryu-snapshot create before-x # same, with a label
+ryu-snapshot list            # show saved snapshots (* = latest)
+ryu-snapshot undo            # restore the latest snapshot and re-apply
+ryu-snapshot restore <id>    # restore a specific snapshot (id prefix works)
+```
+
+A restore first saves the current state as `pre-restore-*`, replaces the managed config and palette files, and re-runs `theme/apply.sh`; notes (`board-notes*.txt`) and focus history (`board-stats.json`) written after the snapshot are never overwritten. `undo` stays idempotent because `pre-restore-*` snapshots do not move the `latest` pointer.
+
 GTK3, GTK4 and libadwaita apps use the installed `Ryu` theme: an Adwaita base layer plus palette-driven styling in `config/gtk-{3,4}.0/gtk.css.tpl` for square glass headers, tinted lists, accent hairlines, menus and dialogs. The pointer is Bibata-Modern-Classic at 22 px (a slight step down from the usual 24).
 
 ## Fastfetch & waifu logo
@@ -245,10 +259,10 @@ Now playing is a custom Waybar module (`custom/media`) driven by `ryu-media`: it
 
 `ryu-board` (or `Super + Tab`) opens a keyboard-first glass overlay with four pages, switched with `Tab` / `Shift + Tab` (or `?` from the dashboard / focus page, `Ctrl + K` in notes):
 
-- **dashboard** — opaque palette backdrop with filled cards and a keycap footer; a header with `◆ ryu / board`, page pills, theme chip and live clock; clock and month calendar with today highlighted, weather with a condition glyph (wttr.in, cached 15 min; set your city with `export RYU_WEATHER_CITY="City"` or write it to `~/.config/ryu/weather.city`, `w` refreshes), now playing card with album art, status pill and controls, a system card with aligned CPU/GPU/memory/swap/temperature/battery/load gauges, and a notes preview.
-- **focus** — a redesigned Pomodoro, stopwatch and countdown on one screen. `1` / `2` / `3` choose the timer, `space` starts or pauses, `r` resets the current phase, and `+` / `-` change that phase's length by one minute. In Pomodoro: `s` skips to the next phase, `a` toggles auto-start (the next phase begins on its own), and after every 4 focus sessions you get a long break instead of a short one. The timer card shows tall block digits, a phase pill, the finish time, an elapsed-fill progress bar, elapsed / total time and cycle dots; on wide terminals a side column shows the cycle plan (`next`, phase `lengths`, `auto-start`), today's `sessions` and `focus time` (reset daily), and a quick key list. Timer state lives in `~/.cache/ryu/board/timers.json`, keeps running across restarts, and old state files are migrated automatically; finishing sends a notification and terminal bell.
-- **notes** — a small quick-notes editor (saved to `~/.local/share/ryu/board-notes.txt`). Type, move with arrows / Home / End / PageUp / PageDown, `Ctrl + S` saves, and edits auto-save after 2 seconds or when you leave the page. `Esc` returns to the dashboard.
-- **keys** — the full keybind sheet: every board key, all overlays, and every described bind in `config/hypr/binds.lua` grouped by section (apps, windows, tab groups, focus, scrolling layout, workspaces, scratchpad, mouse, capture, media). It re-reads `binds.lua` when the file changes, so new binds appear automatically. Scroll with `↑`/`↓` or `j`/`k`, `PageUp`/`PageDown`, `Home`/`End`; `Esc`, `q` or `?` returns to the previous page.
+- **dashboard** — opaque palette backdrop (glass mode adds a soft accent glow across the top rows) with filled cards and a keycap footer; a header with `◆ ryu / board`, page pills, theme chip and live clock; clock and month calendar with today highlighted; weather with a condition glyph and 3-day forecast strip (wttr.in, cached 15 min; `c` opens the city prompt and saves to `~/.config/ryu/weather.city`, `RYU_WEATHER_CITY` still overrides, `w` refreshes); now playing card with album art, status pill and controls; a system card with aligned CPU/GPU/memory/swap/temperature/battery/load gauges; and a checklist-aware notes preview.
+- **focus** — a redesigned Pomodoro, stopwatch and countdown on one screen. `1` / `2` / `3` choose the timer, `space` starts or pauses, `r` resets the current phase, and `+` / `-` change that phase's length by one minute. In Pomodoro: `s` skips to the next phase, `a` toggles auto-start (the next phase begins on its own), and after every 4 focus sessions you get a long break instead of a short one; `c` opens the focus-settings modal to adjust work / short break / long break lengths (1–180 min), sessions until the long break (2–12) and auto-start with `↑`/`↓` + `←`/`→` or `space`. `f` enters **zen mode**: header, footer and cards disappear, leaving tall digits, progress and a `focus session in progress` line on the palette backdrop (`f` or `Esc` exits, timer keys still work). The timer card shows tall block digits, a phase pill, the finish time, an elapsed-fill progress bar, elapsed / total time and cycle dots; on wide terminals a side column shows the cycle plan (`next`, phase `lengths`, `auto-start`), today's `sessions` and `focus time`, a 7-day focus-history bar strip with a day **streak** (history in `~/.local/share/ryu/board-stats.json`), and a quick key list. Timer state lives in `~/.cache/ryu/board/timers.json`, keeps running across restarts, and old state files are migrated automatically; finishing sends a notification and terminal bell and records the session in the history.
+- **notes** — a multi-note quick-notes editor. Note 1 is saved to `~/.local/share/ryu/board-notes.txt`, extra notes to `board-notes-2.txt`, `board-notes-3.txt`, … (`Ctrl + N` new note, `Ctrl + O` / `Ctrl + P` next / previous, active slot remembered in `~/.config/ryu/notes.tab`). Type, move with arrows / Home / End / PageUp / PageDown, `Ctrl + S` saves, and edits auto-save after 2 seconds or when you leave the page. `Ctrl + L` turns the current line into a checklist item (`- [ ]` / `- [x]`, rendered as `☐` / `☑` in the dashboard preview); `Ctrl + F` searches the note live with match highlighting, `Enter` jumps to the next match and `Esc` closes the search. `Esc` returns to the dashboard.
+- **keys** — the full keybind sheet: every board key, all overlays, and every described bind in `config/hypr/binds.lua` grouped by section (apps, windows, tab groups, focus, scrolling layout, workspaces, scratchpad, mouse, capture, media). Press `/` to search by chord or description (substring or fuzzy subsequence), `Enter` applies the filter, `Esc` clears it; duplicate chords are flagged with `⚠ conflict`. It re-reads `binds.lua` when the file changes, so new binds appear automatically. Scroll with `↑`/`↓` or `j`/`k`, `PageUp`/`PageDown`, `Home`/`End`; `Esc`, `q` or `?` returns to the previous page.
 
 `t` (or `Ctrl + T` in notes) toggles the card theme between **glass** (filled translucent palette cards, rounded thin borders, soft accents) and **brutal** (square heavy borders, solid palette blocks, high contrast); the choice is stored in `~/.config/ryu/board.theme`. On the dashboard, `space` / `n` / `p` / `←` / `→` control the player. `q`, `Ctrl + Q`, `Ctrl + C` or `Esc` quit (on the keys page `Esc` / `q` / `?` only goes back). Configuration and weather/timer/art caches are under `~/.config/ryu` and `~/.cache/ryu/board`; nothing leaves your machine except the weather and lyrics lookups.
 
@@ -386,7 +400,8 @@ Ryu-dots
 │   └── check.sh        lint templates and palettes
 ├── config/             -> ~/.config   (hypr + shaders, ryu-tui Python overlays, waybar, kitty, rofi, dunst, fish, gtk, qt6ct, btop, fastfetch, zathura, cava, lazygit, spicetify, starship)
 ├── home/               -> ~ (bashrc, themes/Ryu for GTK3/GTK4, waifus/alya.png + CREDITS.md)
-├── bin/                -> ~/.local/bin (ryu-session, ryu-wall, ryu-bar, ryu-theme, ryu-palette, ryu-cava, ryu-media, ryu-pulse, ryu-perf, ryu-doctor, ryu-bench, ryu-update, ryu-center, ryu-keys, ryu-layout, ryu-sddm, ryu-power, ryu-lock, ryu-qylock, ryu-anim, ryu-waifu, ryu-osd, ryu-rec, ryu-now, ryu-board, ryu-saver, ryu-shader, ryu-splash, wifi-menu, nightlight, ryu-spicetify, ryu-shot)
+├── bin/                -> ~/.local/bin (ryu-session, ryu-wall, ryu-bar, ryu-theme, ryu-palette, ryu-cava, ryu-media, ryu-pulse, ryu-perf, ryu-doctor, ryu-bench, ryu-update, ryu-snapshot, ryu-center, ryu-keys, ryu-layout, ryu-sddm, ryu-power, ryu-lock, ryu-qylock, ryu-anim, ryu-waifu, ryu-osd, ryu-rec, ryu-now, ryu-board, ryu-saver, ryu-shader, ryu-splash, wifi-menu, nightlight, ryu-spicetify, ryu-shot)
+├── tests/              unit/render/PTY tests + snapshot roundtrip (run in CI)
 ├── wallpapers/         bundled ryu-{ink,glass,ember,tide} + your wallpapers
 └── assets/             avatar + README previews
 ```
@@ -425,9 +440,10 @@ Measure it yourself:
 
 ```sh
 ryu-bench --save      # RAM used by the rice, shell and terminal startup; compares with your last saved run
-ryu-doctor            # health check: packages, fonts, services, links, config errors
+ryu-doctor            # health check: packages, fonts, services, links, config errors, keybind duplicates/descriptions
 ryu-doctor --fix      # also repair what is safe to auto-fix and re-check
-ryu-update            # git pull, re-render, health check
+ryu-update            # snapshot, git pull, re-render, health check
+ryu-snapshot undo     # roll back the last automatic or manual config snapshot
 ```
 
 ## Troubleshooting
@@ -443,7 +459,9 @@ ryu-update            # git pull, re-render, health check
 - **Workspace numbers in Waybar:** 1–9 are small custom buttons (`ryu-ws`, fed by `ryu-ws-events`) because Waybar's own workspace module cannot click-switch under Hyprland's Lua config in 0.15.0. Empty ones stay dim, occupied ones brighter, and the active one gets the accent underline (or a filled accent chip in Pulse). They need `socat`; `ryu-doctor` checks it.
 - **Admin prompts do nothing:** check `systemctl --user status hyprpolkitagent`.
 - **GTK app still light:** restart the app; libadwaita reads settings at launch.
-- **Lint locally:** `shellcheck -x -S warning install.sh theme/*.sh bin/*`, `python3 -m py_compile config/ryu-tui/*.py` and `./theme/check.sh` (CI runs all of these; remove `config/ryu-tui/__pycache__` afterwards).
+- **Lint and test locally:** `shellcheck -x -S warning install.sh theme/*.sh bin/*`, `python3 -m py_compile config/ryu-tui/*.py`, `./theme/check.sh`, `python3 -m unittest discover -s tests -p 'test_*.py'` and `bash tests/test_snapshot.sh` (CI runs all of these; remove `config/ryu-tui/__pycache__` and `tests/__pycache__` afterwards).
+- **Bad theme switch or update:** `ryu-snapshot list` then `ryu-snapshot undo` (or `ryu-snapshot restore <id>`) restores the managed config and active palette, re-applies, and leaves your notes/focus history intact.
+- **Broken keybind sheet or duplicate shortcut:** `ryu-doctor` checks `config/hypr/binds.lua` for duplicate chords, binds without a section, missing `-- @ description` comments and loop binds without `-- keys:` markers; the board key sheet also flags duplicate chords with `⚠ conflict`.
 - **Hyprland emergency mode after editing Lua configs live:** Hyprland watches open config files and reloads immediately when one changes. If you add a new `require("module")`, create/deploy the module before adding the require (or run `./theme/apply.sh` and then `hyprctl reload`). `hyprctl configerrors` shows what failed; fix it and run `hyprctl reload` to clear emergency mode.
 
 ---

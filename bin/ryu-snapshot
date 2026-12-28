@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+# ryu-snapshot: save or restore Ryu-dots configuration (theme, board, overlays, palettes).
+#   ryu-snapshot                     save a snapshot (label: manual)
+#   ryu-snapshot create [label]      save a snapshot with a custom label
+#   ryu-snapshot list                list saved snapshots (newest first, * = latest)
+#   ryu-snapshot restore [id|latest] restore a snapshot (default: latest)
+#   ryu-snapshot undo                restore the latest snapshot
+# Snapshots live in ~/.cache/ryu/snapshots (override RYU_SNAPSHOT_DIR); the newest
+# RYU_SNAPSHOT_KEEP (default 10) are kept. User notes and focus stats are never
+# overwritten by a restore, and re-running theme/apply.sh after a restore makes
+# the restored palette live.
+set -u
+REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+SNAP_DIR="${RYU_SNAPSHOT_DIR:-$HOME/.cache/ryu/snapshots}"
+KEEP="${RYU_SNAPSHOT_KEEP:-10}"
+case "$KEEP" in ''|*[!0-9]*) KEEP=10 ;; esac
+[ "$KEEP" -ge 1 ] || KEEP=10
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}"
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+
+# Config trees managed by Ryu-dots. Paths are relative to $HOME unless they start
+# with .config/ or .local/share/ (which honour XDG overrides).
+HOME_PATHS=(
+  ".config/btop" ".config/cava" ".config/dunst" ".config/fastfetch" ".config/fish"
+  ".config/gtk-3.0" ".config/gtk-4.0" ".config/hypr" ".config/kitty" ".config/lazygit"
+  ".config/qt6ct" ".config/rofi" ".config/ryu" ".config/ryu-tui" ".config/spicetify"
+  ".config/starship.toml" ".config/waybar" ".config/zathura"
+  ".local/share/ryu" ".local/share/themes"
+)
+
+home_target() {
+  local rel="$1"
+  case "$rel" in
+    .config/*)     printf '%s/%s\n' "$CONF" "${rel#.config/}" ;;
+    .local/share/*) printf '%s/%s\n' "$DATA" "${rel#.local/share/}" ;;
+    *)             printf '%s/%s\n' "$HOME" "$rel" ;;
+  esac
+}
+
+sanitize_label() {
+  local raw="$1" clean
+  clean="$(printf '%s' "$raw" | tr -cd 'A-Za-z0-9_-' | cut -c1-24)"
+  printf '%s\n' "${clean:-manual}"
+}
+
+prune_snapshots() {
+  local keep="$1" latest="" f name count=0
+  local all=() old=()
+  [ -f "$SNAP_DIR/latest" ] && latest="$(head -1 "$SNAP_DIR/latest")"
+  while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    all+=("$f")
+  done < <(ls -1t "$SNAP_DIR"/snap-*.tar.gz 2>/dev/null)
+  for f in "${all[@]}"; do
+    count=$((count + 1))
+    name="$(basename "$f")"
+    if [ "$count" -gt "$keep" ] && [ "$name" != "$latest" ]; then
+      old+=("$f")
+    fi
+  done
+  if [ "${#old[@]}" -gt 0 ]; then
+    rm -f -- "${old[@]}"
+  fi
+}
+
+create_snapshot() {
+  local label="${1:-manual}" update_latest="${2:-1}"
+  local stage name stamp tmp_archive n=0
+  label="$(sanitize_label "$label")"
+  mkdir -p "$SNAP_DIR" || return 1
+  stage="$(mktemp -d)" || return 1
+  stamp="$(date -u +%Y%m%d-%H%M%S)"
+  name="snap-${stamp}-${label}.tar.gz"
+  while [ -e "$SNAP_DIR/$name" ]; do
+    n=$((n + 1))
+    name="snap-${stamp}-${label}-${n}.tar.gz"
+  done
+  local rel src dst
+  for rel in "${HOME_PATHS[@]}"; do
+    src="$(home_target "$rel")"
+    if [ -e "$src" ] || [ -L "$src" ]; then
+      dst="$stage/home/$rel"
+      mkdir -p "${dst%/*}"
+      cp -a "$src" "$dst" || { rm -rf "$stage"; return 1; }
+    fi
+  done
+  if [ -e "$REPO/theme/palette.env" ] || [ -L "$REPO/theme/palette.env" ]; then
+    mkdir -p "$stage/repo/theme"
+    cp -a "$REPO/theme/palette.env" "$stage/repo/theme/palette.env" || { rm -rf "$stage"; return 1; }
+  fi
+  if [ -d "$REPO/theme/palettes" ]; then
+    local f
+    for f in "$REPO"/theme/palettes/custom-*.env; do
+      [ -e "$f" ] || continue
+      mkdir -p "$stage/repo/theme/palettes"
+      cp -a "$f" "$stage/repo/theme/palettes/" || { rm -rf "$stage"; return 1; }
+    done
+  fi
+  mkdir -p "$stage/home" "$stage/repo"
+  tmp_archive="$SNAP_DIR/.tmp-$$.tar.gz"
+  if ! tar -czf "$tmp_archive" -C "$stage" home repo; then
+    rm -f "$tmp_archive"; rm -rf "$stage"; return 1
+  fi
+  mv -f "$tmp_archive" "$SNAP_DIR/$name" || { rm -rf "$stage"; return 1; }
+  rm -rf "$stage"
+  if [ "$update_latest" = 1 ]; then
+    printf '%s\n' "$name" > "$SNAP_DIR/latest"
+  fi
+  prune_snapshots "$KEEP"
+  printf '%s\n' "$SNAP_DIR/$name"
+}
+
+resolve_snapshot() {
+  local arg="${1:-latest}" f base matches=()
+  case "$arg" in
+    */*) return 1 ;;
+  esac
+  if [ "$arg" = latest ]; then
+    if [ -f "$SNAP_DIR/latest" ]; then
+      arg="$(head -1 "$SNAP_DIR/latest")"
+    else
+      f="$(ls -1t "$SNAP_DIR"/snap-*.tar.gz 2>/dev/null | head -1)"
+      [ -n "$f" ] || return 1
+      arg="$(basename "$f")"
+    fi
+  fi
+  [ -n "$arg" ] || return 1
+  if [ -f "$SNAP_DIR/$arg" ] && [ ! -L "$SNAP_DIR/$arg" ]; then
+    printf '%s\n' "$arg"
+    return 0
+  fi
+  for f in "$SNAP_DIR"/snap-*.tar.gz; do
+    [ -f "$f" ] || continue
+    base="$(basename "$f")"
+    case "$base" in
+      *"$arg"*) matches+=("$base") ;;
+    esac
+  done
+  if [ "${#matches[@]}" -eq 1 ]; then
+    printf '%s\n' "${matches[0]}"
+    return 0
+  fi
+  return 1
+}
+
+restore_snapshot() {
+  local arg="${1:-latest}" name tmp rel src dest
+  name="$(resolve_snapshot "$arg")" || {
+    echo "ryu-snapshot: no snapshot matches '${arg}'" >&2
+    return 1
+  }
+  [ -f "$SNAP_DIR/$name" ] || { echo "ryu-snapshot: missing $SNAP_DIR/$name" >&2; return 1; }
+  tmp="$(mktemp -d)" || return 1
+  if ! tar -xzf "$SNAP_DIR/$name" -C "$tmp" 2>/dev/null; then
+    rm -rf "$tmp"
+    echo "ryu-snapshot: $name is not a readable snapshot" >&2
+    return 1
+  fi
+  if [ ! -d "$tmp/home" ] && [ ! -d "$tmp/repo" ]; then
+    rm -rf "$tmp"
+    echo "ryu-snapshot: $name has no home/ or repo/ tree" >&2
+    return 1
+  fi
+
+  # Keep the current state around; it is not moved to latest so `undo` is idempotent.
+  local pre=""
+  pre="$(create_snapshot pre-restore 0 2>/dev/null)" || pre=""
+
+  for rel in "${HOME_PATHS[@]}"; do
+    src="$tmp/home/$rel"
+    if [ ! -e "$src" ] && [ ! -L "$src" ]; then
+      continue
+    fi
+    dest="$(home_target "$rel")"
+    if [ "$rel" = ".local/share/ryu" ]; then
+      # preserve notes and focus history written after the snapshot
+      mkdir -p "$dest"
+      (cd "$src" && tar -cf - --exclude='board-notes*.txt' --exclude='board-stats.json' .) \
+        | (cd "$dest" && tar -xf -) || true
+    else
+      rm -rf "$dest"
+      mkdir -p "${dest%/*}"
+      cp -a "$src" "$dest" || { rm -rf "$tmp"; echo "ryu-snapshot: failed to restore $rel" >&2; return 1; }
+    fi
+  done
+
+  if [ -e "$tmp/repo/theme/palette.env" ] || [ -L "$tmp/repo/theme/palette.env" ]; then
+    mkdir -p "$REPO/theme"
+    cp -a "$tmp/repo/theme/palette.env" "$REPO/theme/palette.env"
+  fi
+  rm -f "$REPO"/theme/palettes/custom-*.env 2>/dev/null || true
+  if [ -d "$tmp/repo/theme/palettes" ]; then
+    mkdir -p "$REPO/theme/palettes"
+    for src in "$tmp/repo/theme/palettes"/custom-*.env; do
+      [ -e "$src" ] || continue
+      cp -a "$src" "$REPO/theme/palettes/"
+    done
+  fi
+  rm -rf "$tmp"
+
+  if [ -x "$REPO/theme/apply.sh" ]; then
+    "$REPO/theme/apply.sh" >/dev/null 2>&1 || true
+  fi
+  echo "restored $name"
+  [ -n "$pre" ] && echo "previous state saved: $(basename "$pre")"
+  return 0
+}
+
+cmd="${1:-create}"
+case "$cmd" in
+  create)
+    out="$(create_snapshot "${2:-manual}" 1)" || { echo "ryu-snapshot: failed to save snapshot" >&2; exit 1; }
+    echo "saved $(basename "$out")"
+    echo "$out"
+    ;;
+  list)
+    latest=""
+    [ -f "$SNAP_DIR/latest" ] && latest="$(head -1 "$SNAP_DIR/latest")"
+    found=0
+    while IFS= read -r f; do
+      [ -f "$f" ] || continue
+      found=1
+      base="$(basename "$f")"
+      mark=" "; [ "$base" = "$latest" ] && mark="*"
+      printf '%s %s  %s\n' "$mark" "$base" "$(du -h "$f" | cut -f1)"
+    done < <(ls -1t "$SNAP_DIR"/snap-*.tar.gz 2>/dev/null)
+    [ "$found" = 1 ] || echo "no snapshots yet (run ryu-snapshot)"
+    ;;
+  restore|undo)
+    if [ "$cmd" = undo ]; then
+      restore_snapshot latest
+    else
+      restore_snapshot "${2:-latest}"
+    fi
+    ;;
+  -h|--help|help)
+    sed -n '2,12p' "$(readlink -f "${BASH_SOURCE[0]}")" | sed 's/^# \{0,1\}//'
+    ;;
+  *)
+    echo "usage: ryu-snapshot [create [label] | list | restore [id|latest] | undo]" >&2
+    exit 2
+    ;;
+esac
