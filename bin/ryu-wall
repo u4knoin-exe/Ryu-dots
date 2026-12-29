@@ -19,8 +19,10 @@
 #   ryu-wall --current       print the current wallpaper path
 #   ryu-wall --set <file>    apply a specific image or video
 #   ryu-wall --sync-palette [dark|light]  derive a palette from the current wallpaper
-# Animated wallpapers: .gif plays through awww; .mp4/.webm/.mkv play through mpvpaper
-# when it is installed. Thumbnails for picker entries carry a 6-swatch palette strip.
+# Wallpapers are found recursively under ~/Pictures/Wallpapers (subfolders are shown as
+# folder/name in the picker; hidden folders such as .git and pack preview caches are skipped).
+# Animated wallpapers: .gif plays through awww; .mp4/.webm/.mkv play through mpvpaper when it
+# is installed. Thumbnails carry a 6-swatch palette strip.
 # Picker: Enter apply · Alt+R random · Alt+S sort · Alt+F star · Alt+A favorites only ·
 #         Alt+C sync palette from current wallpaper · Alt+T slideshow interval.
 case "${1:-}" in
@@ -293,9 +295,9 @@ is_image() {
   case "${1,,}" in *.jpg|*.jpeg|*.png|*.webp|*.gif) return 0 ;; esac
   return 1
 }
-mapfile -t files < <(find "$WALL_DIR" -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.gif' \) | sort)
+mapfile -t files < <(find "$WALL_DIR" -name '.*' -prune -o -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.gif' \) -print | sort)
 if [ -n "$MPVPAPER" ]; then
-  mapfile -t -O "${#files[@]}" files < <(find "$WALL_DIR" -maxdepth 1 -type f \( -iname '*.mp4' -o -iname '*.webm' -o -iname '*.mkv' \) | sort)
+  mapfile -t -O "${#files[@]}" files < <(find "$WALL_DIR" -name '.*' -prune -o -type f \( -iname '*.mp4' -o -iname '*.webm' -o -iname '*.mkv' -o -iname '*.mov' -o -iname '*.m4v' \) -print | sort)
 fi
 if [ "$FAV_ONLY" = 1 ]; then
   fav_files=()
@@ -331,9 +333,16 @@ fi
 
 # thumbnail path from the file path (pure bash); regenerate when the image is newer
 key_of() {
-  local k="${1//[^A-Za-z0-9._-]/_}"
-  # keep the directory prefix too, so two folders with the same file name never collide
-  [ "${#k}" -gt 170 ] && k="${k:0:120}_${k: -49}"
+  local k="${1//[^A-Za-z0-9._-]/_}" h
+  if [ "${#k}" -gt 170 ]; then
+    # keep the directory prefix too, so two folders with the same file name never collide
+    h="$(printf '%s' "$1" | sha1sum)"
+    k="${k:0:120}_${h:0:10}"
+  elif [ "${1//\//_}" != "$k" ]; then
+    # characters collapsed to '_' could collide (spaces/underscores, non-ASCII names)
+    h="$(printf '%s' "$1" | sha1sum)"
+    k="${k}_${h:0:10}"
+  fi
   KEY="$k"
 }
 thumb_of() {
@@ -347,8 +356,8 @@ thumb_of() {
 build_one() {
   local f="$1" work="" src="$1" pal="" colors=()
   local key thumb meta tmp
-  key="${f//[^A-Za-z0-9._-]/_}"
-  [ "${#key}" -gt 170 ] && key="${key:0:120}_${key: -49}"
+  key_of "$f"
+  key="$KEY"
   thumb="$THUMBS/$key.png"
   meta="$META/$key.env"
   if is_video "$f"; then
@@ -381,23 +390,22 @@ build_one() {
     [ -s "$meta" ] && . "$meta" 2>/dev/null || true
     colors=("${accent:-d4d4d4}" "${accent2:-ffffff}" "${bg:-0a0a0a}" "${surface:-141414}" "${fg:-e8e8e8}" "${muted:-7a7a7a}")
     tmp="$thumb.ryu-tmp.png"
-    if is_video "$f" || is_gif "$f"; then
-      "$IM" \( "$src" -thumbnail 480x270^ -gravity center -extent 480x270 \) \
-        \( -size 80x30 "xc:#${colors[0]}" -size 80x30 "xc:#${colors[1]}" -size 80x30 "xc:#${colors[2]}" \
-           -size 80x30 "xc:#${colors[3]}" -size 80x30 "xc:#${colors[4]}" -size 80x30 "xc:#${colors[5]}" +append \) \
-        -append "$tmp" 2>/dev/null || cp "$src" "$tmp"
-    else
-      "$IM" \( "$f" -auto-orient -thumbnail 480x270^ -gravity center -extent 480x270 \) \
-        \( -size 80x30 "xc:#${colors[0]}" -size 80x30 "xc:#${colors[1]}" -size 80x30 "xc:#${colors[2]}" \
-           -size 80x30 "xc:#${colors[3]}" -size 80x30 "xc:#${colors[4]}" -size 80x30 "xc:#${colors[5]}" +append \) \
-        -append "$tmp" 2>/dev/null || cp "$f" "$tmp"
+    local thumb_src="$f"
+    if is_video "$f"; then
+      thumb_src="$src"
+    elif is_gif "$f"; then
+      thumb_src="${f}[0]"   # first frame only; -thumbnail on a whole GIF would stack every frame
     fi
+    "$IM" \( "$thumb_src" -auto-orient -thumbnail 480x270^ -gravity center -extent 480x270 \) \
+      \( -size 80x30 "xc:#${colors[0]}" -size 80x30 "xc:#${colors[1]}" -size 80x30 "xc:#${colors[2]}" \
+         -size 80x30 "xc:#${colors[3]}" -size 80x30 "xc:#${colors[4]}" -size 80x30 "xc:#${colors[5]}" +append \) \
+      -append "$tmp" 2>/dev/null || cp "$src" "$tmp"
     [ -s "$tmp" ] && mv -f "$tmp" "$thumb"
   fi
   [ -n "$work" ] && rm -rf "$work"
   return 0
 }
-export -f is_video is_gif build_one
+export -f is_video is_gif key_of build_one
 
 todo=()
 for f in "${files[@]}"; do
@@ -417,7 +425,7 @@ fi
 # ---- sort displayed wallpapers: compatible with active palette, or by name ----
 if [ "$(sort_mode)" = compat ] && command -v python3 >/dev/null 2>&1; then
   mapfile -t files < <(python3 - "$PALETTE" "$THUMBS" "$META" "${files[@]}" <<'PY'
-import os, sys
+import hashlib, os, re, sys
 
 palette, thumb_dir, meta_dir, *paths = sys.argv[1:]
 
@@ -444,9 +452,11 @@ def rgb(h):
         return 128, 128, 128
 
 def key_of(path):
-    k = "".join(c if (c.isalnum() or c in "._-") else "_" for c in path)
+    k = re.sub(r"[^A-Za-z0-9._-]", "_", path)
     if len(k) > 170:
-        k = k[:120] + "_" + k[-49:]
+        return k[:120] + "_" + hashlib.sha1(os.fsencode(path)).hexdigest()[:10]
+    if k != path.replace("/", "_"):
+        return k + "_" + hashlib.sha1(os.fsencode(path)).hexdigest()[:10]
     return k
 
 def dist(a, b):
@@ -483,9 +493,9 @@ PY
 fi
 
 entries() {
-  local i f name
+  local i f name rel
   for i in "${!files[@]}"; do
-    f="${files[i]}"; name="${f##*/}"; name="${name%.*}"
+    f="${files[i]}"; rel="${f#"$WALL_DIR"/}"; name="${rel%.*}"
     if is_video "$f"; then name="▶ $name"; elif is_gif "$f"; then name="◈ $name"; fi
     if is_fav "$f"; then name="★ $name"; fi
     [ "$i" -eq "$curidx" ] && name="● $name"
@@ -505,7 +515,7 @@ if [ "${1:-}" = "--grid" ]; then theme=(-theme "$HOME/.config/rofi/wall.rasi")
 else theme=(-theme "$HOME/.config/rofi/wall-strip.rasi" -theme-str "element-icon { size: ${icon}px; } listview { lines: 5; }"); fi
 
 smode="$(sort_mode)"
-now="${cur##*/}"; now="${now%.*}"
+now="${cur#"$WALL_DIR"/}"; now="${now%.*}"
 favlabel="off"; [ "$FAV_ONLY" = 1 ] && favlabel="on"
 # rofi binds Alt+f to word-forward by default; move it to Ctrl+Right so Alt+f can star wallpapers
 # C.UTF-8 avoids missing-compose-file warnings from rofi on minimal locales

@@ -50,6 +50,9 @@ printf 'KEYS = ("ctrl-t",)\n' > "$T/home/.config/ryu-tui/board.py"
 printf 'x = 1\n' > "$T/home/.config/waybar/config.jsonc"
 printf 'x = 1\n' > "$T/home/.config/waybar/style.css"
 printf 'png\n' > "$T/home/Pictures/Wallpapers/w.png"
+mkdir -p "$T/home/Pictures/Wallpapers/sub" "$T/home/Pictures/Wallpapers/.previews"
+printf 'png\n' > "$T/home/Pictures/Wallpapers/sub/nested.png"
+printf 'png\n' > "$T/home/Pictures/Wallpapers/.previews/skip.png"
 printf '%s\n' "$T/home/Pictures/Wallpapers/w.png" > "$T/home/.cache/ryu-wall/current"
 
 unset HYPRLAND_INSTANCE_SIGNATURE XDG_CONFIG_HOME XDG_DATA_HOME WAYLAND_DISPLAY DISPLAY
@@ -118,6 +121,9 @@ printf 'x\n' > "$T/home/.cache/ryu-wall/meta-v2/orphan.env"
 wallf="$T/home/Pictures/Wallpapers/w.png"
 wallkey="${wallf//[^A-Za-z0-9._-]/_}"
 printf 'png\n' > "$T/home/.cache/ryu-wall/thumbs-v2/$wallkey.png"
+nestedf="$T/home/Pictures/Wallpapers/sub/nested.png"
+nestedkey="${nestedf//[^A-Za-z0-9._-]/_}"
+printf 'png\n' > "$T/home/.cache/ryu-wall/thumbs-v2/$nestedkey.png"
 doctor > "$T/out.json"
 check_out "$T/out.json" '
 assert has(warn, "weather cache is stale", "cache")
@@ -155,7 +161,7 @@ cp "$T/pal.bak" "$T/repo/theme/palette.env"
 # missing and stale wallpaper state
 rm -f "$T/home/.cache/ryu-wall/current"
 doctor > "$T/out.json"
-check_out "$T/out.json" 'assert has(warn, "wallpaper state missing (1 wallpapers available", "config")'
+check_out "$T/out.json" 'assert has(warn, "wallpaper state missing (2 wallpapers available", "config")'
 printf '%s\n' "$T/home/Pictures/Wallpapers/gone.png" > "$T/home/.cache/ryu-wall/current"
 doctor > "$T/out.json"
 check_out "$T/out.json" 'assert has(warn, "wallpaper state stale: gone.png", "config")'

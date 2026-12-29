@@ -46,6 +46,25 @@ bar_style_files_ok() {
   [ -f "$HOME/.config/waybar/$cfg" ] && [ -f "$HOME/.config/waybar/$css" ]
 }
 
+# wallpaper media scanned recursively (same hidden-folder pruning as ryu-wall)
+wall_media_files() {
+  find "$HOME/Pictures/Wallpapers" -name '.*' -prune -o -type f \
+    \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.gif' \
+    -o -iname '*.mp4' -o -iname '*.webm' -o -iname '*.mkv' -o -iname '*.mov' -o -iname '*.m4v' \) -print 2>/dev/null
+}
+# sets WALL_KEY to the thumbnail/meta cache key for a wallpaper path
+wall_media_key() {
+  local k="${1//[^A-Za-z0-9._-]/_}" h
+  if [ "${#k}" -gt 170 ]; then
+    h="$(printf '%s' "$1" | sha1sum)"
+    k="${k:0:120}_${h:0:10}"
+  elif [ "${1//\//_}" != "$k" ]; then
+    h="$(printf '%s' "$1" | sha1sum)"
+    k="${k}_${h:0:10}"
+  fi
+  WALL_KEY="$k"
+}
+
 # Start a detached background daemon and wait until it shows up in the process table.
 # setsid detaches it from this doctor run, so it survives the re-check and exec below.
 start_bg() {
@@ -108,7 +127,7 @@ fix_all() {
       echo "  started bar listener"; did=1
     fi
     cur="$(cat "$HOME/.cache/ryu-wall/current" 2>/dev/null || true)"
-    wc="$(find "$HOME/Pictures/Wallpapers" -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.gif' -o -iname '*.mp4' -o -iname '*.webm' -o -iname '*.mkv' \) 2>/dev/null | wc -l)"
+    wc="$(wall_media_files | wc -l)"
     if { [ -z "$cur" ] || [ ! -f "$cur" ]; } && [ "$wc" -gt 0 ]; then
       "$HOME/.local/bin/ryu-wall" --restore >/dev/null 2>&1
       echo "  restored a wallpaper"; did=1
@@ -420,7 +439,7 @@ if [ ${#broken_pal[@]} -eq 0 ]; then ok "palettes valid ($npal)"; else fail "bro
 if tpl_out="$("$REPO/theme/check.sh" 2>&1)"; then ok "templates and palettes"
 else fail "template check failed: $(printf '%s' "$tpl_out" | tr '\n' ';' | sed 's/;*$//')"; fi
 cur="$(cat "$HOME/.cache/ryu-wall/current" 2>/dev/null || true)"
-wc="$(find "$HOME/Pictures/Wallpapers" -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.gif' -o -iname '*.mp4' -o -iname '*.webm' -o -iname '*.mkv' \) 2>/dev/null | wc -l)"
+wc="$(wall_media_files | wc -l)"
 if [ -z "$cur" ]; then
   if [ "$wc" -gt 0 ]; then meh "wallpaper state missing ($wc wallpapers available; run ryu-wall)"; else meh "no wallpapers in ~/Pictures/Wallpapers"; fi
 elif [ ! -f "$cur" ]; then
@@ -452,10 +471,9 @@ if [ -d "$thumb_root/thumbs-v2" ] || [ -d "$thumb_root/meta-v2" ]; then
   declare -A wall_keys=()
   while IFS= read -r wf; do
     [ -n "$wf" ] || continue
-    wk="${wf//[^A-Za-z0-9._-]/_}"
-    [ "${#wk}" -gt 170 ] && wk="${wk:0:120}_${wk: -49}"
-    wall_keys["$wk"]=1
-  done < <(find "$HOME/Pictures/Wallpapers" -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.gif' -o -iname '*.mp4' -o -iname '*.webm' -o -iname '*.mkv' \) 2>/dev/null)
+    wall_media_key "$wf"
+    wall_keys["$WALL_KEY"]=1
+  done < <(wall_media_files)
   orphan_thumbs=0
   for tf in "$thumb_root"/thumbs-v2/*.png; do
     [ -f "$tf" ] || continue

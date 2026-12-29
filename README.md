@@ -175,7 +175,7 @@ Every script answers `--help` with a short usage header. `./theme/apply.sh` also
 
 ## Wallpapers
 
-Ryu-dots ships four generated wallpapers in `wallpapers/` — `ryu-ink.jpg` (monochrome ink wash), `ryu-glass.jpg` (soft grey glass), `ryu-ember.jpg` (warm vermilion glow) and `ryu-tide.jpg` (deep teal). The installer copies them into `~/Pictures/Wallpapers`; drop in your own alongside them.
+Ryu-dots ships four generated wallpapers in `wallpapers/` — `ryu-ink.jpg` (monochrome ink wash), `ryu-glass.jpg` (soft grey glass), `ryu-ember.jpg` (warm vermilion glow) and `ryu-tide.jpg` (deep teal). The installer copies them into `~/Pictures/Wallpapers`; drop in your own alongside them. Subfolders under `~/Pictures/Wallpapers` are scanned recursively (hidden folders such as `.git` and pack preview caches are skipped), so downloaded packs can keep their category folders — nested wallpapers appear as `folder/name` in the picker and can be searched by folder name. Videos (`.mp4`, `.webm`, `.mkv`, `.mov`, `.m4v`) appear when `mpvpaper` is installed.
 
 ```sh
 ryu-wall                 # film strip, current one preselected; Enter applies, Alt+R random, Alt+S sort
@@ -517,7 +517,7 @@ ryu-update            # snapshot, git pull, re-render, health check
 ryu-snapshot undo     # roll back the last automatic or manual config snapshot
 ```
 
-`ryu-doctor` also reports cache hygiene: stale weather caches (>7 days; refresh with `ryu-weather --refresh`), stale `*.tmp` files in `~/.cache/ryu/board`, and oversized (`RYU_DOCTOR_THUMB_MB`, default 256 MB) or orphaned wallpaper thumbnail/meta entries in `~/.cache/ryu-wall`. `theme/check.sh` lints templates and palettes and enforces contrast floors on every palette (fg/bg ≥ 7.0, fg/surface ≥ 4.5, accent/bg ≥ 4.5, muted/bg ≥ 4.5 light / ≥ 3.0 dark).
+`ryu-doctor` also reports cache hygiene: stale weather caches (>7 days; refresh with `ryu-weather --refresh`), stale `*.tmp` files in `~/.cache/ryu/board`, and oversized (`RYU_DOCTOR_THUMB_MB`, default 512 MB) or orphaned wallpaper thumbnail/meta entries in `~/.cache/ryu-wall`. `theme/check.sh` lints templates and palettes and enforces contrast floors on every palette (fg/bg ≥ 7.0, fg/surface ≥ 4.5, accent/bg ≥ 4.5, muted/bg ≥ 4.5 light / ≥ 3.0 dark).
 
 ## Troubleshooting
 

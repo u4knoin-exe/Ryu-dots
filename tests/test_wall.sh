@@ -8,6 +8,15 @@ trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/walls" "$T/repo/bin" "$T/repo/theme" "$T/stubbin" "$T/snaps"
 printf 'fake-a\n' > "$T/walls/alpha.png"
 printf 'fake-b\n' > "$T/walls/beta.png"
+mkdir -p "$T/walls/sub/deep" "$T/walls/.previews/sub"
+printf 'fake-c\n' > "$T/walls/sub/deep/gamma.png"
+printf 'fake-v\n' > "$T/walls/sub/clip.mp4"
+printf 'fake-p\n' > "$T/walls/.previews/sub/preview.jpg"
+cat > "$T/stubbin/mpvpaper" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+chmod +x "$T/stubbin/mpvpaper"
 printf 'theme=mono\n' > "$T/repo/theme/palette.env"
 cp "$ROOT/bin/ryu-wall" "$T/repo/bin/ryu-wall"
 cat > "$T/repo/bin/ryu-theme" <<'STUB'
@@ -39,6 +48,11 @@ wall --favorite "$T/walls/alpha.png" >/dev/null
 out="$(wall --fav --cache)"
 echo "$out" | grep -q 'thumbnails ready (0 images'
 ! grep -q 'thumbnails ready' <<<"$out"
+
+# wallpapers in nested folders are included (images + videos with mpvpaper)
+out="$(wall --cache)"
+echo "$out" | grep -q 'thumbnails ready (4 images'
+grep -q 'folder/name' <(wall --help)
 
 # picker keybindings must not collide with rofi's built-in bindings
 if command -v rofi >/dev/null 2>&1; then
