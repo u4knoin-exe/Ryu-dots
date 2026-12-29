@@ -180,6 +180,8 @@ Ryu-dots ships four generated wallpapers in `wallpapers/` — `ryu-ink.jpg` (mon
 ```sh
 ryu-wall                 # floating gallery grid, current one preselected; Enter applies, Alt+R random, Alt+S sort
 ryu-wall --strip         # bottom film strip layout instead
+ryu-wall --images        # filter the picker to static image wallpapers (Alt+V cycles filters)
+ryu-wall --videos        # filter the picker to video wallpapers (Alt+V cycles filters)
 ryu-wall --sort compat   # sort by compatibility with the active palette (default)
 ryu-wall --sort name     # sort by file name
 ryu-wall --cache         # rebuild all thumbnails + palette swatches now
