@@ -45,7 +45,7 @@ cat > "$T/repo/config/hypr/binds.lua" <<'LUA'
 hl.bind("SUPER + A", hl.dsp.exec_cmd("true")) -- @ app a
 LUA
 printf 'KEYS = ("ctrl-t",)\n' > "$T/repo/config/ryu-tui/board.py"
-for f in common.py now.py board.py saver.py; do printf 'x = 1\n' > "$T/home/.config/ryu-tui/$f"; done
+for f in common.py now.py board.py saver.py wallpicker.py; do printf 'x = 1\n' > "$T/home/.config/ryu-tui/$f"; done
 printf 'KEYS = ("ctrl-t",)\n' > "$T/home/.config/ryu-tui/board.py"
 printf 'x = 1\n' > "$T/home/.config/waybar/config.jsonc"
 printf 'x = 1\n' > "$T/home/.config/waybar/style.css"

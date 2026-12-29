@@ -61,7 +61,7 @@ A Hyprland rice written in Lua, themed from one palette file, restorable on any 
 | **Notifications** | Dunst |
 | **Prompt** | Starship two-line palette prompt: muted rail, bright path, surface pills for git + language versions; cached init for fish and bash (`ff` runs the minimal fastfetch with the current waifu logo) |
 | **Night light** | hyprsunset, warm from 19:00 to 06:30 |
-| **Wallpapers** | `ryu-wall`: film-strip picker whose thumbnails include a 6-swatch palette strip, sorted by compatibility with the active palette (`Alt + S` toggles name sort), favorites/starred filter (`Alt + F` / `Alt + A`), palette sync prompt from the current wallpaper (`Alt + C`), slideshow interval presets (`Alt + T`: 5m/15m/30m/1h/2h/4h/off), random transitions, next / prev, `--undo` / `--history` wallpaper history, animated gifs via awww and videos via optional `mpvpaper`, restores on login. Bundled: `ink`, `glass`, `ember`, `tide` |
+| **Wallpapers** | `ryu-wall`: minimal GTK4 gallery picker with live search and **All / Images / Videos / Favorites** tabs (rofi fallback + `--strip` film strip). Clean 16:9 previews cropped from thumbnails that include a 6-swatch palette strip, sorted by compatibility with the active palette (`Alt + S` toggles name sort), favorites/starred filter (`Alt + F` / `Alt + A`), palette sync prompt from the current wallpaper (`Alt + C`), slideshow interval presets (`Alt + T`: 5m/15m/30m/1h/2h/4h/off), random transitions, next / prev, `--undo` / `--history` wallpaper history, animated gifs via awww and videos via optional `mpvpaper`, restores on login. Bundled: `ink`, `glass`, `ember`, `tide` |
 | **Themes** | `ryu-theme`: mono, amoled, light, ember, ocean, sakura, plus wallpaper tint `wall`, wallpaper full palette `wall --full` (dark / light, live swatch preview, saved as `custom-*.env`) and your own palettes in `theme/palettes/`, switch live |
 | **Scenes & schedule** | `ryu-profile` applies a whole desk scene in one shot (palette, wallpaper, bar style + mode, shader, animations, layout, lock); built-ins work / focus / night plus save/apply/delete of your own, `current` / `next` and a `Super + Alt + P` quick-switch. `ryu-schedule` switches palettes and optional work/night profiles automatically for day/night at fixed times or sunrise/sunset (coordinates auto-detected from the weather cache when lat/lon are empty), keeps snapshots clean, and runs a background daemon started at login |
 | **Apps** | GTK3/4, Qt6, btop, fastfetch, zathura, cava, lazygit and Spotify (Spicetify theme `Ryu`) follow the palette too |
@@ -178,10 +178,11 @@ Every script answers `--help` with a short usage header. `./theme/apply.sh` also
 Ryu-dots ships four generated wallpapers in `wallpapers/` — `ryu-ink.jpg` (monochrome ink wash), `ryu-glass.jpg` (soft grey glass), `ryu-ember.jpg` (warm vermilion glow) and `ryu-tide.jpg` (deep teal). The installer copies them into `~/Pictures/Wallpapers`; drop in your own alongside them. Subfolders under `~/Pictures/Wallpapers` are scanned recursively (hidden folders such as `.git` and pack preview caches are skipped), so downloaded packs can keep their category folders — nested wallpapers appear as `folder/name` in the picker and can be searched by folder name. Videos (`.mp4`, `.webm`, `.mkv`, `.mov`, `.m4v`) appear when `mpvpaper` is installed.
 
 ```sh
-ryu-wall                 # floating gallery grid, current one preselected; Enter applies, Alt+R random, Alt+S sort
-ryu-wall --strip         # bottom film strip layout instead
-ryu-wall --images        # filter the picker to static image wallpapers (Alt+V cycles filters)
-ryu-wall --videos        # filter the picker to video wallpapers (Alt+V cycles filters)
+ryu-wall                 # open the minimal GTK4 gallery: search + All/Images/Videos/Favorites tabs
+ryu-wall --strip         # legacy rofi bottom film strip instead
+ryu-wall --grid          # alias for the default gallery
+ryu-wall --images        # open on the Images tab (static wallpapers)
+ryu-wall --videos        # open on the Videos tab
 ryu-wall --sort compat   # sort by compatibility with the active palette (default)
 ryu-wall --sort name     # sort by file name
 ryu-wall --cache         # rebuild all thumbnails + palette swatches now
@@ -197,9 +198,11 @@ ryu-wall --undo               # go back to the previous wallpaper (multi-step hi
 ryu-wall --history            # print the wallpaper history, newest first
 ```
 
-Each picker thumbnail is a 480×300 composite: the wallpaper plus a strip of its six derived palette swatches (accent, accent 2, background, surface, foreground, muted) so you can judge the theme before applying it. Swatch/preview metadata is cached in `~/.cache/ryu-wall/{thumbs-v2,meta-v2}` and built in parallel only when an image changes. By default the picker puts wallpapers whose derived palette is closest to the active `theme/palette.env` first; `Alt + S` inside the picker (or `--sort`) toggles between compatibility and name order, and the choice is remembered. Starred wallpapers carry a `★` marker and the favorites list lives in `~/.cache/ryu-wall/favorites`; `Alt + C` inside the picker asks whether to sync the palette from the current wallpaper (dark or light) and runs `ryu-theme wall --full`; `Alt + T` picks a slideshow interval from the presets.
+`ryu-wall` opens a borderless GTK4 gallery with a live search box, responsive thumbnail cards and tabs for **All / Images / Videos / Favorites**. The current wallpaper is centered and badged, videos carry a `▶ VIDEO` badge, and clicking a card applies it. Keyboard: `Enter` apply, `Esc` close, arrows move, `Alt + V` cycles All/Images/Videos, `Alt + R` random, `Alt + S` sort, `Alt + F` star the selection, `Alt + A` toggles favorites-only, right-click also toggles a star, `Alt + C` syncs the palette from the current wallpaper (dark/light) and `Alt + T` picks a slideshow interval. The picker uses your active palette; if Python/GTK4 is unavailable it falls back to the rofi picker, and `RYU_WALL_PICKER=rofi ryu-wall` forces that fallback (or use `--strip` for the bottom film strip).
 
-Animated wallpapers: `.gif` files play through `awww` like static images. `.mp4`, `.webm` and `.mkv` files appear in the picker only when `mpvpaper` is installed (AUR on Arch); they loop muted full-screen through `mpvpaper`, and their picker thumbnails come from `ffmpeg`. Switching back to an image stops `mpvpaper` and restores the awww/swaybg wallpaper.
+Each picker thumbnail is a 480×300 composite: the wallpaper plus a strip of its six derived palette swatches (accent, accent 2, background, surface, foreground, muted) so you can judge the theme before applying it; the gallery crops the swatch strip and shows a clean 16:9 rounded preview. Swatch/preview metadata is cached in `~/.cache/ryu-wall/{thumbs-v2,meta-v2}` and built in parallel only when an image changes. By default the picker puts wallpapers whose derived palette is closest to the active `theme/palette.env` first; `Alt + S` inside the picker (or `--sort`) toggles between compatibility and name order, and the choice is remembered. Starred wallpapers carry a `★` marker and the favorites list lives in `~/.cache/ryu-wall/favorites`.
+
+Animated wallpapers: `.gif` files play through `awww` like static images. `.mp4`, `.webm`, `.mkv`, `.mov` and `.m4v` files appear in the picker only when `mpvpaper` is installed (AUR on Arch); they loop muted full-screen through `mpvpaper`, and their picker thumbnails come from `ffmpeg`. Switching back to an image stops `mpvpaper` and restores the awww/swaybg wallpaper.
 
 ## Themes
 

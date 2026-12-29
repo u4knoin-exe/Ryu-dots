@@ -40,7 +40,7 @@ wall --favorite "$T/walls/alpha.png" | grep -q 'unstarred alpha.png'
 [ ! -s "$T/home/.cache/ryu-wall/favorites" ] || ! grep -Fq alpha.png "$T/home/.cache/ryu-wall/favorites"
 ! wall --favorite "$T/walls/missing.png" >/dev/null 2>&1
 
-# starred-only cache builds only favorites
+# cache build refreshes all thumbnails so picker tabs stay complete; reported count follows the filter
 wall --favorite "$T/walls/alpha.png" >/dev/null
 out="$(wall --fav --cache)"
 echo "$out" | grep -q 'thumbnails ready (1 images'
@@ -143,4 +143,55 @@ out="$(wall --undo)"
 echo "$out" | grep -q 'restored alpha.png'
 grep -Fxq "$T/walls/alpha.png" "$T/home/.cache/ryu-wall/current"
 ! wall --undo >/dev/null 2>&1
+# native GTK picker wiring: gets the full sorted list + filter, applies selection, handles sort/fallback
+mkdir -p "$T/repo/config/ryu-tui"
+cat > "$T/repo/config/ryu-tui/wallpicker.py" <<'STUB'
+import os, sys
+from pathlib import Path
+args = sys.argv[1:]
+Path(os.environ["HOME"], "picker.args").write_text("\n".join(args))
+mode = os.environ.get("WALLPICKER_STUB_MODE", "apply")
+if mode == "apply":
+    print("apply\t" + os.environ["WALLPICKER_STUB_PICK"])
+elif mode == "sort":
+    sort_file = Path(os.environ["HOME"], ".cache", "ryu-wall", "sort")
+    if not (sort_file.exists() and sort_file.read_text().strip() == "name"):
+        print("sort\tname")
+elif mode == "fail":
+    sys.exit(2)
+STUB
+cat > "$T/stubbin/rofi" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$HOME/rofi.args"
+cat > "$HOME/rofi.stdin"
+exit 1
+STUB
+chmod +x "$T/stubbin/rofi"
+native_wall() {
+  local mode="${1:-apply}" pick="${2:-}"
+  shift; shift || true
+  HOME="$T/home" WALL_DIR="$T/walls" DISPLAY=:99 \
+    WALLPICKER_STUB_MODE="$mode" WALLPICKER_STUB_PICK="$pick" "$T/repo/bin/ryu-wall" "$@"
+}
+printf '%s\n' "$T/walls/alpha.png" > "$T/home/.cache/ryu-wall/current"
+rm -f "$T/home/.cache/ryu-wall/sort" "$T/home/rofi.args"
+native_wall apply "$T/walls/beta.png" --images >/dev/null
+grep -Fxq "$T/walls/beta.png" "$T/home/.cache/ryu-wall/current"
+grep -q '^--filter$' "$T/home/picker.args"
+grep -A1 '^--filter$' "$T/home/picker.args" | grep -qx 'images'
+grep -Fxq "$T/walls/sub/clip.mp4" "$T/home/picker.args"
+! grep -q 'previews' "$T/home/picker.args"
+[ ! -f "$T/home/rofi.args" ]
+native_wall sort >/dev/null
+grep -qx 'name' "$T/home/.cache/ryu-wall/sort"
+rm -f "$T/home/rofi.args" "$T/home/picker.args"
+native_wall fail >/dev/null
+[ -f "$T/home/rofi.args" ]
+grep -q 'wallpaper' "$T/home/rofi.args"
+! grep -q 'previews' "$T/home/rofi.stdin"
+rm -f "$T/home/rofi.args" "$T/home/picker.args"
+native_wall apply "$T/walls/beta.png" --strip >/dev/null
+[ -f "$T/home/rofi.args" ]
+[ ! -f "$T/home/picker.args" ]
+echo "wall native picker wiring OK"
 echo "wall favorites/presets/sync/undo OK"

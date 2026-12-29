@@ -515,7 +515,7 @@ for l in "$HOME/.local/bin"/ryu-* "$HOME/.local/bin"/nightlight "$HOME/.local/bi
   stale_names+=("${l#"$HOME"/}")
 done
 if [ ${#stale_names[@]} -eq 0 ]; then ok "no stale symlinks"; else fail "stale symlinks: ${stale_names[*]}"; fi
-for f in common.py now.py board.py saver.py; do
+for f in common.py now.py board.py saver.py wallpicker.py; do
   src="$HOME/.config/ryu-tui/$f"
   if [ ! -f "$src" ]; then fail "overlay module missing: ~/.config/ryu-tui/$f (run ./theme/apply.sh)"
   elif python3 -c 'import sys; compile(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1], "exec")' "$src" 2>/dev/null; then ok "overlay module $f"

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# ryu-wall: wallpaper picker + manager (rofi gallery/film strip, palette swatches, awww / swaybg / mpvpaper)
-#   ryu-wall                 pick from the gallery grid (Enter apply, Alt+R random, Alt+S sort)
-#   ryu-wall --strip         pick from the bottom film strip instead
-#   ryu-wall --grid          alias for the default gallery grid
-#   ryu-wall --images        picker shows only static image wallpapers (Alt+V cycles filters)
-#   ryu-wall --videos        picker shows only video wallpapers (Alt+V cycles filters)
+# ryu-wall: wallpaper picker + manager (minimal GTK4 gallery, rofi fallback, palette swatches, awww / swaybg / mpvpaper)
+#   ryu-wall                 open the gallery picker (search + All/Images/Videos/Favorites tabs)
+#   ryu-wall --strip         use the bottom rofi film strip instead
+#   ryu-wall --grid          alias for the default gallery
+#   ryu-wall --images        open the picker filtered to static image wallpapers
+#   ryu-wall --videos        open the picker filtered to video wallpapers
 #   ryu-wall --sort compat   sort by compatibility with the active palette (default)
 #   ryu-wall --sort name     sort by file name
 #   ryu-wall --random        random wallpaper (never the current one)
@@ -26,8 +26,10 @@
 # folder/name in the picker; hidden folders such as .git and pack preview caches are skipped).
 # Animated wallpapers: .gif plays through awww; .mp4/.webm/.mkv play through mpvpaper when it
 # is installed. Thumbnails carry a 6-swatch palette strip.
-# Picker: Enter apply · Alt+R random · Alt+S sort · Alt+F star · Alt+A favorites only ·
+# Picker: click or Enter apply · Esc close · right-click star · tabs filter · Alt+V cycle filter ·
+#         Alt+R random · Alt+S sort · Alt+F star · Alt+A favorites only ·
 #         Alt+C sync palette from current wallpaper · Alt+T slideshow interval.
+# Set RYU_WALL_PICKER=rofi to force the rofi picker (automatic fallback when GTK4 is unavailable).
 case "${1:-}" in
   -h|--help|help)
     awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"
@@ -46,6 +48,7 @@ FAV_FILE="$CACHE/favorites"
 HIST_FILE="$CACHE/history"
 NO_HISTORY=0
 PALETTE="$REPO/theme/palette.env"
+TUI="$REPO/config/ryu-tui/wallpicker.py"
 usage() { awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$SELF"; }
 mkdir -p "$THUMBS" "$META" "$WALL_DIR"
 WALL_DIR="$(cd "$WALL_DIR" && pwd -P)"
@@ -306,24 +309,27 @@ is_image() {
   case "${1,,}" in *.jpg|*.jpeg|*.png|*.webp|*.gif) return 0 ;; esac
   return 1
 }
-mapfile -t files < <(find "$WALL_DIR" -name '.*' -prune -o -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.gif' \) -print | sort)
+mapfile -t all_files < <(find "$WALL_DIR" -name '.*' -prune -o -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.gif' \) -print | sort)
 if [ -n "$MPVPAPER" ]; then
-  mapfile -t -O "${#files[@]}" files < <(find "$WALL_DIR" -name '.*' -prune -o -type f \( -iname '*.mp4' -o -iname '*.webm' -o -iname '*.mkv' -o -iname '*.mov' -o -iname '*.m4v' \) -print | sort)
+  mapfile -t -O "${#all_files[@]}" all_files < <(find "$WALL_DIR" -name '.*' -prune -o -type f \( -iname '*.mp4' -o -iname '*.webm' -o -iname '*.mkv' -o -iname '*.mov' -o -iname '*.m4v' \) -print | sort)
 fi
-filtered=()
-for f in "${files[@]}"; do
-  case "$FILTER" in
-    images) is_static "$f" || continue ;;
-    videos) is_video "$f" || continue ;;
-  esac
-  if [ "$FAV_ONLY" = 1 ] && ! is_fav "$f"; then continue; fi
-  filtered+=("$f")
-done
-files=("${filtered[@]}")
-n=${#files[@]}
 cur="$(cat "$CACHE/current" 2>/dev/null)"
-curidx=0
-for i in "${!files[@]}"; do [ "${files[i]}" = "$cur" ] && { curidx=$i; break; }; done
+filter_files() {
+  local f
+  files=()
+  for f in "${all_files[@]}"; do
+    case "$FILTER" in
+      images) is_static "$f" || continue ;;
+      videos) is_video "$f" || continue ;;
+    esac
+    if [ "$FAV_ONLY" = 1 ] && ! is_fav "$f"; then continue; fi
+    files+=("$f")
+  done
+  n=${#files[@]}
+  curidx=0
+  for i in "${!files[@]}"; do [ "${files[i]}" = "$cur" ] && { curidx=$i; break; }; done
+}
+filter_files
 
 case "${1:-}" in
   --random)
@@ -429,7 +435,7 @@ build_one() {
 export -f is_video is_gif key_of build_one
 
 todo=()
-for f in "${files[@]}"; do
+for f in "${all_files[@]}"; do
   thumb_of "$f"
   if [ ! -s "$THUMB" ] || [ ! -s "$META_FILE" ] || [ "$f" -nt "$THUMB" ] || [ "$f" -nt "$META_FILE" ]; then
     todo+=("$f")
@@ -445,7 +451,7 @@ fi
 
 # ---- sort displayed wallpapers: compatible with active palette, or by name ----
 if [ "$(sort_mode)" = compat ] && command -v python3 >/dev/null 2>&1; then
-  mapfile -t files < <(python3 - "$PALETTE" "$THUMBS" "$META" "${files[@]}" <<'PY'
+  mapfile -t all_files < <(python3 - "$PALETTE" "$THUMBS" "$META" "${all_files[@]}" <<'PY'
 import hashlib, os, re, sys
 
 palette, thumb_dir, meta_dir, *paths = sys.argv[1:]
@@ -508,10 +514,8 @@ ranked = sorted(enumerate(paths), key=lambda item: (score(item[1]), os.path.base
 sys.stdout.write("\n".join(p for _, p in ranked))
 PY
 )
-  n=${#files[@]}
-  curidx=0
-  for i in "${!files[@]}"; do [ "${files[i]}" = "$cur" ] && { curidx=$i; break; }; done
 fi
+filter_files
 
 entries() {
   local i f name rel
@@ -524,6 +528,39 @@ entries() {
     printf '%s\0icon\x1f%s\n' "$name" "$THUMB"
   done
 }
+
+run_native_picker() {
+  [ "$STRIP_LAYOUT" != 1 ] || return 2
+  [ "${RYU_WALL_PICKER:-native}" != rofi ] || return 2
+  [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] || return 2
+  command -v python3 >/dev/null 2>&1 || return 2
+  [ -f "$TUI" ] || return 2
+  local filter_init="$FILTER" out="" rc=0 act="" arg=""
+  if [ "$FAV_ONLY" = 1 ] && [ "$filter_init" = all ]; then filter_init=fav; fi
+  local pargs=(--repo "$REPO" --wall-dir "$WALL_DIR" --cache "$CACHE" --current "$cur"
+    --fav-file "$FAV_FILE" --filter "$filter_init" --sort "$(sort_mode)")
+  [ "$FAV_ONLY" = 1 ] && pargs+=(--fav-only)
+  out="$(python3 "$TUI" "${pargs[@]}" -- "${all_files[@]}")" || rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  IFS=$'\t' read -r act arg <<< "$out"
+  case "$act" in
+    apply)
+      if [ -n "$arg" ] && [ -f "$arg" ]; then apply "$arg"; fi ;;
+    sort)
+      if set_sort "$arg"; then exec "$SELF" "${REST_ARGS[@]}"; fi ;;
+    palette) sync_palette_menu ;;
+    auto) auto_preset_menu ;;
+  esac
+  return 0
+}
+
+if [ "${RYU_WALL_PICKER:-native}" != rofi ] && [ "$STRIP_LAYOUT" != 1 ]; then
+  native_rc=0
+  run_native_picker || native_rc=$?
+  if [ "$native_rc" -eq 0 ]; then exit 0; fi
+  # exit 2 means GTK4/python could not start: fall through to the rofi picker
+  [ "$native_rc" -eq 2 ] || exit "$native_rc"
+fi
 
 # size the gallery/strip to the screen: 5 columns visible, cards fill their cells
 w="$(hyprctl monitors 2>/dev/null | awk '/[0-9]+x[0-9]+@[0-9.]+ at/ {split($1,a,"x"); print a[1]; exit}')"
