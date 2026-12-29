@@ -45,6 +45,16 @@ hl.window_rule({
   rounding = 0,
 })
 
+-- Wallpaper picker: floating centred panel, never fullscreen.
+hl.window_rule({
+  name = "ryu-wall",
+  match = { class = "^ryu\\.wall$" },
+  float = true,
+  center = true,
+  size = "1240 780",
+  rounding = 14,
+})
+
 -- Idle screensaver: fullscreen, undecorated, no blur/shadow/glow (it paints its own palette bg).
 hl.window_rule({
   name = "ryu-saver",

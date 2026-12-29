@@ -358,7 +358,7 @@ class WallPicker:
         win = Gtk.ApplicationWindow(application=self.app)
         win.set_title("Wallpapers")
         win.set_decorated(False)
-        win.set_default_size(1440, 900)
+        win.set_default_size(1240, 780)
         win.add_css_class("wallpicker")
         provider = Gtk.CssProvider()
         provider.load_from_data(self.css().encode("utf-8"))
@@ -553,7 +553,7 @@ class WallPicker:
         self._refresh_ui()
         self.search.grab_focus()
         if self.selected is not None:
-            self.select_card(self.selected, scroll=True, center=True)
+            self.select_card(self.selected, scroll=True, align="start")
         return False
 
     def _update_layout(self) -> None:
@@ -618,7 +618,7 @@ class WallPicker:
         card = self.card_by_child.get(child)
         return bool(card and self.matches(card))
 
-    def select_card(self, card: Card | None, scroll: bool = False, center: bool = False) -> None:
+    def select_card(self, card: Card | None, scroll: bool = False, align: str | None = None) -> None:
         if self.selected is not None and self.selected.box is not None:
             self.selected.box.remove_css_class("active")
         self.selected = card
@@ -626,9 +626,9 @@ class WallPicker:
             return
         card.box.add_css_class("active")
         if scroll and self.flow is not None and card.child is not None:
-            GLib.idle_add(self._scroll_to, card.child, center, 0)
+            GLib.idle_add(self._scroll_to, card.child, align, 0)
 
-    def _scroll_to(self, child: Gtk.FlowBoxChild, center: bool = False, tries: int = 0) -> bool:
+    def _scroll_to(self, child: Gtk.FlowBoxChild, align: str | None = None, tries: int = 0) -> bool:
         try:
             if child.get_height() <= 0:
                 raise RuntimeError("not allocated")
@@ -640,9 +640,11 @@ class WallPicker:
             upper = max(page, adj.get_upper())
             y, h = rect.get_y(), rect.get_height()
             cur = adj.get_value()
+            visible = y >= cur + 8 and y + h <= cur + page - 8
             target = cur
-            if center:
-                target = y + h / 2 - page / 2
+            if align == "start" and not visible:
+                # Jump to the selected row cleanly at the top instead of leaving clipped rows above.
+                target = y
             elif y < cur + 8:
                 target = y - 12
             elif y + h > cur + page - 8:
@@ -653,7 +655,7 @@ class WallPicker:
             return False
         except Exception:
             if tries < 20:
-                GLib.timeout_add(40, self._scroll_to, child, center, tries + 1)
+                GLib.timeout_add(40, self._scroll_to, child, align, tries + 1)
             return False
 
     def _on_filter_clicked(self, _btn: Gtk.Button, key: str) -> None:
@@ -791,14 +793,13 @@ def main() -> int:
     if not opts["repo"] or not opts["wall_dir"] or not opts["cache"]:
         print("wallpicker: missing required arguments", file=sys.stderr)
         return 2
-    app = Gtk.Application(application_id="dev.ryu.wallpicker", flags=Gio.ApplicationFlags.NON_UNIQUE)
+    app = Gtk.Application(application_id="ryu.wall", flags=Gio.ApplicationFlags.NON_UNIQUE)
     picker_holder: dict[str, WallPicker] = {}
 
     def on_activate(application: Gtk.Application) -> None:
         picker = WallPicker(opts, application)
         picker_holder["picker"] = picker
         win = picker.build()
-        win.fullscreen()
         win.present()
 
     app.connect("activate", on_activate)

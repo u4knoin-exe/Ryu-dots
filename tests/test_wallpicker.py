@@ -65,6 +65,16 @@ class WallPickerModelTests(unittest.TestCase):
         opts.update(overrides)
         return wp.WallPicker(opts, self.app)
 
+    def test_window_is_floating_not_fullscreen(self) -> None:
+        src = MODULE.read_text(encoding="utf-8")
+        self.assertNotIn(".fullscreen()", src)
+        self.assertIn("set_default_size(1240, 780)", src)
+        self.assertIn('application_id="ryu.wall"', src)
+        rules = (ROOT / "config" / "hypr" / "rules.lua").read_text(encoding="utf-8")
+        self.assertIn('name = "ryu-wall"', rules)
+        self.assertIn(r'class = "^ryu\\.wall$"', rules)
+        self.assertIn('size = "1240 780"', rules)
+
     def test_parse_args_and_key_collision(self) -> None:
         opts = wp.parse_args([
             "--repo", "/r", "--wall-dir", "/w", "--cache", "/c", "--current", "/w/x.jpg",

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ryu-wall: wallpaper picker + manager (minimal GTK4 gallery, rofi fallback, palette swatches, awww / swaybg / mpvpaper)
-#   ryu-wall                 open the gallery picker (search + All/Images/Videos/Favorites tabs)
+#   ryu-wall                 open the floating gallery picker (search + All/Images/Videos/Favorites tabs)
 #   ryu-wall --strip         use the bottom rofi film strip instead
 #   ryu-wall --grid          alias for the default gallery
 #   ryu-wall --images        open the picker filtered to static image wallpapers
