@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# ryu-wall: wallpaper picker + manager (rofi film strip, palette swatches, awww / swaybg / mpvpaper)
-#   ryu-wall                 pick from the strip (Enter apply, Alt+R random, Alt+S sort)
-#   ryu-wall --grid          pick from a grid instead
+# ryu-wall: wallpaper picker + manager (rofi gallery/film strip, palette swatches, awww / swaybg / mpvpaper)
+#   ryu-wall                 pick from the gallery grid (Enter apply, Alt+R random, Alt+S sort)
+#   ryu-wall --strip         pick from the bottom film strip instead
+#   ryu-wall --grid          alias for the default gallery grid
 #   ryu-wall --sort compat   sort the strip by compatibility with the active palette (default)
 #   ryu-wall --sort name     sort the strip by file name
 #   ryu-wall --random        random wallpaper (never the current one)
@@ -48,6 +49,7 @@ mkdir -p "$THUMBS" "$META" "$WALL_DIR"
 WALL_DIR="$(cd "$WALL_DIR" && pwd -P)"
 FAV_ONLY=0
 CACHE_ONLY=0
+STRIP_LAYOUT=0
 
 IM="$(command -v magick || command -v convert)"
 FFMPEG="$(command -v ffmpeg || true)"
@@ -287,6 +289,7 @@ fi
 for arg in "$@"; do
   [ "$arg" = "--fav" ] && FAV_ONLY=1
   [ "$arg" = "--cache" ] && CACHE_ONLY=1
+  [ "$arg" = "--strip" ] && STRIP_LAYOUT=1
 done
 REST_ARGS=("$@")
 
@@ -504,15 +507,24 @@ entries() {
   done
 }
 
-# size the strip to the screen: 5 wallpapers visible, icon fills its cell
+# size the gallery/strip to the screen: 5 columns visible, cards fill their cells
 w="$(hyprctl monitors 2>/dev/null | awk '/[0-9]+x[0-9]+@[0-9.]+ at/ {split($1,a,"x"); print a[1]; exit}')"
 w="${w:-1920}"
-icon=$(( (w - 48 - 4 * 14) / 5 - 28 ))
-[ "$icon" -lt 170 ] && icon=170
-[ "$icon" -gt 340 ] && icon=340
+gwidth=$(( w * 86 / 100 ))
+[ "$gwidth" -lt 900 ] && gwidth=900
+[ "$gwidth" -gt 1680 ] && gwidth=1680
+gicon=$(( (gwidth - 48 - 4 * 14) / 5 - 24 ))
+[ "$gicon" -lt 140 ] && gicon=140
+[ "$gicon" -gt 280 ] && gicon=280
+icon=$(( (w - 48 - 36 - 4 * 14) / 5 - 24 ))
+[ "$icon" -lt 140 ] && icon=140
+[ "$icon" -gt 300 ] && icon=300
 
-if [ "${1:-}" = "--grid" ]; then theme=(-theme "$HOME/.config/rofi/wall.rasi")
-else theme=(-theme "$HOME/.config/rofi/wall-strip.rasi" -theme-str "element-icon { size: ${icon}px; } listview { lines: 5; }"); fi
+if [ "$STRIP_LAYOUT" = 1 ] || [ "${1:-}" = "--strip" ]; then
+  theme=(-theme "$HOME/.config/rofi/wall-strip.rasi" -theme-str "element-icon { size: ${icon}px; } listview { lines: 5; }")
+else
+  theme=(-theme "$HOME/.config/rofi/wall.rasi" -theme-str "window { width: ${gwidth}px; } element-icon { size: ${gicon}px; } listview { lines: 3; columns: 5; }")
+fi
 
 smode="$(sort_mode)"
 now="${cur#"$WALL_DIR"/}"; now="${now%.*}"
@@ -523,7 +535,7 @@ idx="$(entries | LC_ALL=C.UTF-8 rofi -dmenu -i -show-icons -format i -p "wallpap
   -kb-move-word-forward "Control+Right" \
   -kb-custom-1 "Alt+r" -kb-custom-2 "Alt+s" -kb-custom-3 "Alt+f" -kb-custom-4 "Alt+a" \
   -kb-custom-5 "Alt+c" -kb-custom-6 "Alt+t" \
-  -mesg "now ${now:-none} · enter apply · alt+r random · alt+s sort: $smode · alt+f star · alt+a stars only: $favlabel · alt+c palette · alt+t auto · $n wallpapers" \
+  -mesg "● ${now:-none} · $n wallpapers · enter apply · alt+r random · alt+s sort:$smode · alt+f star · alt+a stars:$favlabel · alt+c palette · alt+t auto" \
   "${theme[@]}")"
 rc=$?
 if [ "$rc" -eq 10 ]; then exec "$SELF" --random; fi

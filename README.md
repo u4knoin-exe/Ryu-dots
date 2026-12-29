@@ -178,8 +178,8 @@ Every script answers `--help` with a short usage header. `./theme/apply.sh` also
 Ryu-dots ships four generated wallpapers in `wallpapers/` — `ryu-ink.jpg` (monochrome ink wash), `ryu-glass.jpg` (soft grey glass), `ryu-ember.jpg` (warm vermilion glow) and `ryu-tide.jpg` (deep teal). The installer copies them into `~/Pictures/Wallpapers`; drop in your own alongside them. Subfolders under `~/Pictures/Wallpapers` are scanned recursively (hidden folders such as `.git` and pack preview caches are skipped), so downloaded packs can keep their category folders — nested wallpapers appear as `folder/name` in the picker and can be searched by folder name. Videos (`.mp4`, `.webm`, `.mkv`, `.mov`, `.m4v`) appear when `mpvpaper` is installed.
 
 ```sh
-ryu-wall                 # film strip, current one preselected; Enter applies, Alt+R random, Alt+S sort
-ryu-wall --grid          # grid layout instead
+ryu-wall                 # floating gallery grid, current one preselected; Enter applies, Alt+R random, Alt+S sort
+ryu-wall --strip         # bottom film strip layout instead
 ryu-wall --sort compat   # sort by compatibility with the active palette (default)
 ryu-wall --sort name     # sort by file name
 ryu-wall --cache         # rebuild all thumbnails + palette swatches now
@@ -195,7 +195,7 @@ ryu-wall --undo               # go back to the previous wallpaper (multi-step hi
 ryu-wall --history            # print the wallpaper history, newest first
 ```
 
-Each picker thumbnail is a 480×300 composite: the wallpaper plus a strip of its six derived palette swatches (accent, accent 2, background, surface, foreground, muted) so you can judge the theme before applying it. Swatch/preview metadata is cached in `~/.cache/ryu-wall/{thumbs-v2,meta-v2}` and built in parallel only when an image changes. By default the strip puts wallpapers whose derived palette is closest to the active `theme/palette.env` first; `Alt + S` inside the picker (or `--sort`) toggles between compatibility and name order, and the choice is remembered. Starred wallpapers carry a `★` marker and the favorites list lives in `~/.cache/ryu-wall/favorites`; `Alt + C` inside the picker asks whether to sync the palette from the current wallpaper (dark or light) and runs `ryu-theme wall --full`; `Alt + T` picks a slideshow interval from the presets.
+Each picker thumbnail is a 480×300 composite: the wallpaper plus a strip of its six derived palette swatches (accent, accent 2, background, surface, foreground, muted) so you can judge the theme before applying it. Swatch/preview metadata is cached in `~/.cache/ryu-wall/{thumbs-v2,meta-v2}` and built in parallel only when an image changes. By default the picker puts wallpapers whose derived palette is closest to the active `theme/palette.env` first; `Alt + S` inside the picker (or `--sort`) toggles between compatibility and name order, and the choice is remembered. Starred wallpapers carry a `★` marker and the favorites list lives in `~/.cache/ryu-wall/favorites`; `Alt + C` inside the picker asks whether to sync the palette from the current wallpaper (dark or light) and runs `ryu-theme wall --full`; `Alt + T` picks a slideshow interval from the presets.
 
 Animated wallpapers: `.gif` files play through `awww` like static images. `.mp4`, `.webm` and `.mkv` files appear in the picker only when `mpvpaper` is installed (AUR on Arch); they loop muted full-screen through `mpvpaper`, and their picker thumbnails come from `ffmpeg`. Switching back to an image stops `mpvpaper` and restores the awww/swaybg wallpaper.
 

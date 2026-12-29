@@ -53,6 +53,7 @@ echo "$out" | grep -q 'thumbnails ready (0 images'
 out="$(wall --cache)"
 echo "$out" | grep -q 'thumbnails ready (4 images'
 grep -q 'folder/name' <(wall --help)
+grep -q -- '--strip' <(wall --help)
 
 # picker keybindings must not collide with rofi's built-in bindings
 if command -v rofi >/dev/null 2>&1; then

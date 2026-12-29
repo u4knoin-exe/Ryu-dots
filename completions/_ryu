@@ -102,7 +102,7 @@ _ryu() {
       fi ;;
     ryu-wall)
       if (( CURRENT == 2 )); then
-        _values 'option' --grid --sort --random --next --prev --auto --auto-menu --fav --favorites --favorite --restore --undo --history --cache --current --set --sync-palette
+        _values 'option' --strip --grid --sort --random --next --prev --auto --auto-menu --fav --favorites --favorite --restore --undo --history --cache --current --set --sync-palette
       else
         case "${words[2]}" in
           --sort) _values 'sort' compat name ;;

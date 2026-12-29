@@ -67,7 +67,7 @@ complete -c ryu-schedule -f -n "__fish_seen_subcommand_from day-profile night-pr
 complete -c ryu-schedule -f -n "__fish_seen_subcommand_from mode" -a "times solar"
 
 # ryu-wall
-complete -c ryu-wall -f -n "__fish_use_subcommand" -a "--grid --sort --random --next --prev --auto --auto-menu --fav --favorites --favorite --restore --undo --history --cache --current --set --sync-palette"
+complete -c ryu-wall -f -n "__fish_use_subcommand" -a "--strip --grid --sort --random --next --prev --auto --auto-menu --fav --favorites --favorite --restore --undo --history --cache --current --set --sync-palette"
 complete -c ryu-wall -f -n "__fish_seen_subcommand_from --sort" -a "compat name"
 complete -c ryu-wall -f -n "__fish_seen_subcommand_from --auto" -a "off 5 10 15 30 60 120 240"
 complete -c ryu-wall -f -n "__fish_seen_subcommand_from --sync-palette" -a "dark light"

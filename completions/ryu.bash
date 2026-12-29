@@ -120,7 +120,7 @@ _ryu_complete() {
       fi ;;
     ryu-wall)
       if [ "$COMP_CWORD" -eq 1 ]; then
-        words="--grid --sort --random --next --prev --auto --auto-menu --fav --favorites --favorite --restore --undo --history --cache --current --set --sync-palette --help"
+        words="--strip --grid --sort --random --next --prev --auto --auto-menu --fav --favorites --favorite --restore --undo --history --cache --current --set --sync-palette --help"
       elif [ "$prev" = --sort ]; then
         words="compat name"
       elif [ "$prev" = --auto ]; then
