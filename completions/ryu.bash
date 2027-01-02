@@ -66,7 +66,7 @@ _ryu_complete() {
       if [ "$COMP_CWORD" -eq 1 ]; then
         words="idle active watch toggle mode style menu start restart reload status --help"
       elif [ "$prev" = style ]; then
-        words="full minimal pulse toggle menu"
+        words="full minimal pulse island pills toggle menu"
       elif [ "$prev" = mode ]; then
         words="auto always hidden"
       elif [ "$prev" = menu ]; then
@@ -171,6 +171,12 @@ _ryu_complete() {
         mapfile -t COMPREPLY < <(compgen -f -- "$cur")
         return 0
       fi ;;
+    ryu-clip)
+      if [ "$COMP_CWORD" -eq 1 ]; then
+        words="pick list clear delete status --list --clear --delete --status --help"
+      elif [ "$prev" = delete ] || [ "$prev" = --delete ]; then
+        words="$(cliphist list 2>/dev/null | cut -f1 | tr '\n' ' ')"
+      fi ;;
     ryu-shot)
       if [ "$COMP_CWORD" -eq 1 ]; then
         words="desktop launcher wallpaper lock board pulse picker --help"
@@ -203,7 +209,7 @@ _ryu_complete() {
   mapfile -t COMPREPLY < <(compgen -W "$words" -- "$cur")
 }
 
-complete -F _ryu_complete ryu-anim ryu-bar ryu-bench ryu-board ryu-cava ryu-center \
+complete -F _ryu_complete ryu-anim ryu-bar ryu-bench ryu-board ryu-cava ryu-center ryu-clip \
   ryu-doctor ryu-keys ryu-layout ryu-lock ryu-media ryu-now ryu-osd ryu-palette \
   ryu-perf ryu-power ryu-profile ryu-pulse ryu-qylock ryu-rec ryu-saver ryu-schedule \
   ryu-sddm ryu-session ryu-shader ryu-shot ryu-snapshot ryu-spicetify ryu-splash \

@@ -20,7 +20,7 @@ row() {
   local col="$muted" label
   case "$3" in
     off|no|false|none) ;;
-    on|true|auto|always|full|minimal|pulse|snappy|smooth|dwindle|scrolling|yes|work|focus|night|"$accent"|crt|grain|bloom|paper|clock|album|cava|matrix|countdown|palette-show|on*) col="$accent" ;;
+    on|true|auto|always|full|minimal|pulse|island|pills|snappy|smooth|dwindle|scrolling|yes|work|focus|night|"$accent"|crt|grain|bloom|paper|clock|album|cava|matrix|countdown|palette-show|on*) col="$accent" ;;
   esac
   label="$(printf '%-15s' "$(esc "$2")")"; label="${label// /$nbsp}"
   printf '<span foreground="#%s">%s</span> %s<b><span foreground="#%s">%s</span></b>%s <span foreground="#%s">%s</span>' \
@@ -50,6 +50,7 @@ board_state="$("$BIN/ryu-board" status 2>/dev/null)"; board_state="${board_state
 now_state="$("$BIN/ryu-now" status 2>/dev/null)"; now_state="${now_state:-off}"
 saver_state="$("$BIN/ryu-saver" current 2>/dev/null)"; saver_state="${saver_state:-off}"
 profile_state="$("$BIN/ryu-profile" current 2>/dev/null)"; profile_state="${profile_state:-unset}"
+clip_count="$(cliphist list 2>/dev/null | wc -l | tr -d ' ')"; clip_count="${clip_count:-0}"
 sched_state="off"
 if [ -r "$HOME/.config/ryu/schedule.conf" ] && grep -q '^enabled=1$' "$HOME/.config/ryu/schedule.conf" 2>/dev/null; then
   sched_day="$(sed -n 's/^day_palette=//p' "$HOME/.config/ryu/schedule.conf" 2>/dev/null | head -1)"
@@ -81,11 +82,12 @@ items+="$(row "󰏘" "Theme" "${theme:-?}")"$'\n'
 items+="$(row "󰃰" "Palette schedule" "$sched_state")"$'\n'
 items+="$(row "󰓅" "Profile" "$profile_state")"$'\n'
 items+="$(row "󰈟" "Wallpaper" "picker")"$'\n'
+items+="$(row "󰅍" "Clipboard" "${clip_count} entries")"$'\n'
 items+="$(row "󰙨" "Record screen" "region")"$'\n'
 items+="$(row "󰐥" "Power" "menu")"
 
 pick="$(printf '%s\n' "$items" | rofi -dmenu -i -no-custom -markup-rows -format s -theme "$HOME/.config/rofi/ryu.rasi" -p center \
-  -theme-str "window {width: 430px;} listview {lines: 21;} element selected.normal { background-color: #${accent}2e; text-color: @fg; border: 1px; border-color: #${accent}; }" | sed -e 's/<[^>]*>//g')"
+  -theme-str "window {width: 430px;} listview {lines: 22;} element selected.normal { background-color: #${accent}2e; text-color: @fg; border: 1px; border-color: #${accent}; }" | sed -e 's/<[^>]*>//g')"
 pick="${pick//$nbsp/ }"   # labels use fixed-width non-breaking spaces; match against plain words
 case "$pick" in
   *Wi-Fi*)      "$BIN/wifi-menu" ;;
@@ -107,6 +109,7 @@ case "$pick" in
   *"Palette schedule"*) "$BIN/ryu-schedule" menu ;;
   *Profile*)    "$BIN/ryu-profile" menu ;;
   *Wallpaper*)  "$BIN/ryu-wall" ;;
+  *Clipboard*)  "$BIN/ryu-clip" ;;
   *Record*)     "$BIN/ryu-rec" ;;
   *Power*)      "$BIN/ryu-power" ;;
 esac

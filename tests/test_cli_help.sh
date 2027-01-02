@@ -41,7 +41,14 @@ bash -c '
   case " ${COMPREPLY[*]} " in *" --summary "*) ;; *) echo "doctor --summary missing"; exit 1;; esac
   COMP_WORDS=(ryu-wall --sort ""); COMP_CWORD=2; _ryu_complete
   [ "${COMPREPLY[*]}" = "compat name" ]
+  COMP_WORDS=(ryu-bar style ""); COMP_CWORD=2; _ryu_complete
+  for t in island pills full minimal pulse toggle menu; do
+    case " ${COMPREPLY[*]} " in *" $t "*) ;; *) echo "bar style $t missing"; exit 1;; esac
+  done
 ' _ "$ROOT"
+
+# ryu-bar help advertises the pills style
+"$ROOT/bin/ryu-bar" --help | grep -q 'full|minimal|pulse|island|pills'
 
 # apply.sh deploys completions and .bashrc loads them
 grep -q '\.local/share/ryu/completions' "$ROOT/theme/apply.sh"

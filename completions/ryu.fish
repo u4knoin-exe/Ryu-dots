@@ -39,7 +39,7 @@ complete -c ryu-weather -f -l refresh -d "force refresh"
 
 # ryu-bar
 complete -c ryu-bar -f -n "__fish_use_subcommand" -a "idle active watch toggle mode style menu start restart reload status"
-complete -c ryu-bar -f -n "__fish_seen_subcommand_from style" -a "full minimal pulse toggle menu"
+complete -c ryu-bar -f -n "__fish_seen_subcommand_from style" -a "full minimal pulse island pills toggle menu"
 complete -c ryu-bar -f -n "__fish_seen_subcommand_from mode" -a "auto always hidden"
 complete -c ryu-bar -f -n "__fish_seen_subcommand_from menu" -a "mode style"
 
@@ -91,6 +91,10 @@ complete -c ryu-saver -f -n "__fish_seen_subcommand_from start scene" -a "auto c
 # ryu-waifu
 complete -c ryu-waifu -f -n "__fish_use_subcommand" -a "--pick --random --fetch --generate --gen --set --list --current --preview"
 complete -c ryu-waifu -F -n "__fish_seen_subcommand_from --set"
+
+# ryu-clip
+complete -c ryu-clip -f -n "__fish_use_subcommand" -a "pick list clear delete status --list --clear --delete --status"
+complete -c ryu-clip -f -n "__fish_seen_subcommand_from delete --delete" -a "(cliphist list 2>/dev/null | cut -f1)"
 
 # ryu-shot
 complete -c ryu-shot -f -n "__fish_use_subcommand" -a "desktop launcher wallpaper lock board pulse picker"

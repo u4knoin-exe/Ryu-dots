@@ -181,32 +181,7 @@ def draw_clock(f: C.Frame, pal: dict, now_dt: datetime, subtitle: str = "") -> N
 
 def draw_art_tile(f: C.Frame, pal: dict, row: int, col: int, art_w: int, art_h: int, src: Path | None,
                   cache: dict) -> None:
-    lines = None
-    if src and src.is_file():
-        try:
-            key = (str(src), art_w, art_h, src.stat().st_mtime)
-        except OSError:
-            key = None
-        if key:
-            if cache.get("key") == key:
-                lines = cache.get("lines")
-            else:
-                lines = C.render_image_ansi(src, art_w, art_h)
-                cache["key"] = key
-                cache["lines"] = lines
-    if lines:
-        for i, line in enumerate(lines[:art_h]):
-            f.put(row + i, col, line, art_w)
-        return
-    note_row = row + art_h // 2
-    for i in range(art_h):
-        color = C.mix_hex(pal["surface"], pal["overlay"], i / max(1, art_h - 1))
-        if row + i == note_row:
-            left = max(0, (art_w - 2) // 2)
-            txt = (" " * left + "♪" + " " * art_w)[:art_w]
-            f.put(row + i, col, C.paint(txt, pal["accent"], color, bold=True), art_w)
-        else:
-            f.put(row + i, col, C.paint(" " * art_w, None, color), art_w)
+    C.draw_art_tile(f, pal, row, col, art_w, art_h, src, cache)
 
 
 def wrap_text(text: str, width: int, max_lines: int) -> list[str]:

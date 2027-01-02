@@ -27,7 +27,7 @@ STUB
 chmod +x "$T/repo/bin/ryu-theme"
 printf '#!/bin/sh\nexit 1\n' > "$T/stubbin/magick"
 chmod +x "$T/stubbin/magick"
-export PATH="$T/stubbin:$PATH"
+export PATH="$T/stubbin:$T/repo/bin:$PATH"
 unset XDG_CONFIG_HOME WAYLAND_DISPLAY DISPLAY
 
 wall() { HOME="$T/home" WALL_DIR="$T/walls" "$T/repo/bin/ryu-wall" "$@"; }
@@ -127,6 +127,16 @@ wall --help | grep -q -- '--history'
 rm -f "$T/home/.cache/ryu-wall/current" "$T/home/.cache/ryu-wall/history"
 wall --set "$T/walls/alpha.png" >/dev/null
 [ ! -s "$T/home/.cache/ryu-wall/history" ]
+# wallpaper apply asks ryu-theme to refresh the active wallpaper palette
+grep -qxF 'ryu-theme --retint-if-wall' "$T/home/calls.log"
+# adaptive palettes regenerate for the new image; they must not pin the old custom theme to it
+printf 'theme=custom-test-dark\nadaptive=wall\n' > "$T/repo/theme/palette.env"
+rm -rf "$T/home/.cache/ryu-wall/themes"
+: > "$T/home/calls.log"
+wall --set "$T/walls/beta.png" >/dev/null
+[ ! -e "$T/home/.cache/ryu-wall/themes/custom-test-dark" ]
+grep -qxF 'ryu-theme --retint-if-wall' "$T/home/calls.log"
+printf 'theme=mono\n' > "$T/repo/theme/palette.env"
 wall --set "$T/walls/beta.png" >/dev/null
 wall --history | grep -Fxq "$T/walls/alpha.png"
 wall --set "$T/walls/alpha.png" >/dev/null
@@ -152,6 +162,11 @@ args = sys.argv[1:]
 Path(os.environ["HOME"], "picker.args").write_text("\n".join(args))
 mode = os.environ.get("WALLPICKER_STUB_MODE", "apply")
 if mode == "apply":
+    watch = os.environ.get("WALLPICKER_STUB_WATCH_GLOB", "")
+    if watch:
+        thumbs = Path(os.environ["HOME"], ".cache", "ryu-wall", "thumbs-v2")
+        seen = any(thumbs.glob(watch))
+        Path(os.environ["HOME"], "picker.watch").write_text("present" if seen else "missing")
     print("apply\t" + os.environ["WALLPICKER_STUB_PICK"])
 elif mode == "sort":
     sort_file = Path(os.environ["HOME"], ".cache", "ryu-wall", "sort")
@@ -182,16 +197,82 @@ grep -A1 '^--filter$' "$T/home/picker.args" | grep -qx 'images'
 grep -Fxq "$T/walls/sub/clip.mp4" "$T/home/picker.args"
 ! grep -q 'previews' "$T/home/picker.args"
 [ ! -f "$T/home/rofi.args" ]
+# native picker launches immediately while missing thumbnails build in the background
+printf 'fake-e\n' > "$T/walls/epsilon.png"
+cat > "$T/stubbin/magick" <<'STUB'
+#!/usr/bin/env bash
+sleep 0.5
+exit 1
+STUB
+chmod +x "$T/stubbin/magick"
+rm -f "$T/home/picker.watch" "$T/home/.cache/ryu-wall/thumbs-v2"/*epsilon.png.png
+HOME="$T/home" WALL_DIR="$T/walls" DISPLAY=:99 \
+  WALLPICKER_STUB_MODE=apply WALLPICKER_STUB_PICK="$T/walls/beta.png" \
+  WALLPICKER_STUB_WATCH_GLOB='*epsilon.png.png' \
+  "$T/repo/bin/ryu-wall" >/dev/null
+grep -qx 'missing' "$T/home/picker.watch"
+for _ in $(seq 1 50); do
+  compgen -G "$T/home/.cache/ryu-wall/thumbs-v2/*epsilon.png.png" >/dev/null && break
+  sleep 0.1
+done
+compgen -G "$T/home/.cache/ryu-wall/thumbs-v2/*epsilon.png.png" >/dev/null
+printf '#!/bin/sh\nexit 1\n' > "$T/stubbin/magick"
+chmod +x "$T/stubbin/magick"
 native_wall sort >/dev/null
 grep -qx 'name' "$T/home/.cache/ryu-wall/sort"
-rm -f "$T/home/rofi.args" "$T/home/picker.args"
+# if the native picker fails (exit 2), wait for deferred thumbs before rofi opens
+printf 'fake-z\n' > "$T/walls/zeta.png"
+cat > "$T/stubbin/magick" <<'STUB'
+#!/usr/bin/env bash
+sleep 0.5
+out="${!#}"
+case "$out" in PNG24:*) out="${out#PNG24:}" ;; esac
+printf 'img\n' > "$out"
+STUB
+chmod +x "$T/stubbin/magick"
+rm -f "$T/home/rofi.args" "$T/home/picker.args" "$T/home/.cache/ryu-wall/thumbs-v2"/*zeta.png.png \
+  "$T/home/.cache/ryu-wall/meta-v2"/*zeta.png.env
 native_wall fail >/dev/null
 [ -f "$T/home/rofi.args" ]
+compgen -G "$T/home/.cache/ryu-wall/thumbs-v2/*zeta.png.png" >/dev/null
 grep -q 'wallpaper' "$T/home/rofi.args"
 ! grep -q 'previews' "$T/home/rofi.stdin"
+printf '#!/bin/sh\nexit 1\n' > "$T/stubbin/magick"
+chmod +x "$T/stubbin/magick"
 rm -f "$T/home/rofi.args" "$T/home/picker.args"
 native_wall apply "$T/walls/beta.png" --strip >/dev/null
 [ -f "$T/home/rofi.args" ]
 [ ! -f "$T/home/picker.args" ]
 echo "wall native picker wiring OK"
 echo "wall favorites/presets/sync/undo OK"
+
+# legacy 16-bit thumbnail cache is converted once to compact 8-bit PNGs
+M="$T/migrate"
+mkdir -p "$M/home/.cache/ryu-wall/thumbs-v2" "$M/home/.cache/ryu-wall/meta-v2" "$M/walls"
+printf 'fake-w\n' > "$M/walls/w.png"
+touch -d '2 minutes ago' "$M/walls/w.png"
+wallkey="${M}/walls/w.png"
+wallkey="${wallkey//[^A-Za-z0-9._-]/_}"
+printf 'legacy\n' > "$M/home/.cache/ryu-wall/thumbs-v2/old.png"
+printf 'fresh\n' > "$M/home/.cache/ryu-wall/thumbs-v2/$wallkey.png"
+printf 'ok=0\n' > "$M/home/.cache/ryu-wall/meta-v2/$wallkey.env"
+touch "$M/home/.cache/ryu-wall/thumbs-v2/$wallkey.png" "$M/home/.cache/ryu-wall/meta-v2/$wallkey.env"
+cat > "$T/stubbin/magick" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$HOME/magick.log"
+out="${!#}"
+case "$out" in PNG24:*) out="${out#PNG24:}" ;; esac
+printf 'converted\n' > "$out"
+exit 0
+STUB
+chmod +x "$T/stubbin/magick"
+out="$(HOME="$M/home" WALL_DIR="$M/walls" "$T/repo/bin/ryu-wall" --cache)"
+echo "$out" | grep -q 'thumbnails ready (1 images'
+[ -f "$M/home/.cache/ryu-wall/thumbs-v2/.8bit" ]
+grep -q 'old.png -strip -depth 8 PNG24:.*old.png.ryu-tmp' "$M/home/magick.log"
+grep -qx 'converted' "$M/home/.cache/ryu-wall/thumbs-v2/old.png"
+! compgen -G "$M/home/.cache/ryu-wall/thumbs-v2/*.ryu-tmp*" >/dev/null
+: > "$M/home/magick.log"
+HOME="$M/home" WALL_DIR="$M/walls" "$T/repo/bin/ryu-wall" --cache >/dev/null
+! grep -q 'old.png' "$M/home/magick.log"
+echo "wall 8-bit thumbnail migration OK"

@@ -13,7 +13,7 @@ hl.bind(mod .. " + CTRL + W", hl.dsp.exec_cmd("~/.local/bin/ryu-wall --random"))
 hl.bind(mod .. " + bracketright", hl.dsp.exec_cmd("~/.local/bin/ryu-wall --next")) -- @ next wallpaper
 hl.bind(mod .. " + bracketleft", hl.dsp.exec_cmd("~/.local/bin/ryu-wall --prev")) -- @ previous wallpaper
 hl.bind(mod .. " + SHIFT + W", hl.dsp.exec_cmd("~/.local/bin/wifi-menu")) -- @ wifi menu
-hl.bind(mod .. " + V",      hl.dsp.exec_cmd("cliphist list | rofi -dmenu | cliphist decode | wl-copy")) -- @ clipboard history
+hl.bind(mod .. " + V",      hl.dsp.exec_cmd("~/.local/bin/ryu-clip")) -- @ clipboard history
 hl.bind(mod .. " + L",      hl.dsp.exec_cmd("~/.local/bin/ryu-lock")) -- @ lock
 hl.bind(mod .. " + slash",  hl.dsp.exec_cmd("~/.local/bin/ryu-keys")) -- @ this cheat sheet
 hl.bind(mod .. " + X",      hl.dsp.exec_cmd("~/.local/bin/ryu-center")) -- @ control center
@@ -24,7 +24,7 @@ hl.bind(mod .. " + SHIFT + L", hl.dsp.exec_cmd("~/.local/bin/ryu-layout")) -- @ 
 hl.bind(mod .. " + SHIFT + P", hl.dsp.exec_cmd("~/.local/bin/ryu-perf")) -- @ performance mode (no blur / animations)
 hl.bind(mod .. " + SHIFT + Q", hl.dsp.exec_cmd("~/.local/bin/ryu-power")) -- @ power menu
 hl.bind(mod .. " + B",      hl.dsp.exec_cmd("~/.local/bin/ryu-bar toggle")) -- @ toggle bar
-hl.bind(mod .. " + SHIFT + B", hl.dsp.exec_cmd("~/.local/bin/ryu-bar style toggle")) -- @ toggle bar style (full / minimal / pulse)
+hl.bind(mod .. " + SHIFT + B", hl.dsp.exec_cmd("~/.local/bin/ryu-bar style toggle")) -- @ toggle bar style (full / minimal / pulse / island / pills)
 hl.bind(mod .. " + M",      hl.dsp.exec_cmd("~/.local/bin/ryu-cava")) -- @ music visualizer (cava)
 hl.bind(mod .. " + ALT + M", hl.dsp.exec_cmd("~/.local/bin/ryu-now")) -- @ now playing overlay (art, lyrics, cava)
 hl.bind(mod .. " + ALT + P", hl.dsp.exec_cmd("~/.local/bin/ryu-profile next")) -- @ profile quick-switch (work / focus / night)

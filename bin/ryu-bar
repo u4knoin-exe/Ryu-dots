@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# ryu-bar: idle/fullscreen-aware bar with visibility modes and three styles.
+# ryu-bar: idle/fullscreen-aware bar with visibility modes and five styles.
 #   ryu-bar idle        mark the session idle (hypridle on-timeout)
 #   ryu-bar active      clear idle (hypridle on-resume)
 #   ryu-bar watch       daemon: follows Hyprland events for fullscreen changes
 #   ryu-bar toggle      flip bar visibility (Super + B)
 #   ryu-bar mode [auto|always|hidden]  get or set the persisted visibility mode
-#   ryu-bar style [full|minimal|pulse|toggle]  get or set the bar style (Super + Shift + B)
+#   ryu-bar style [full|minimal|pulse|island|pills|toggle]  get or set the bar style (Super + Shift + B)
 #   ryu-bar menu        pick a visibility mode with rofi
 #   ryu-bar style menu  pick a bar style with rofi
 #   ryu-bar start|restart|reload  control the Waybar process (style-aware)
@@ -34,7 +34,7 @@ load() {
   if [ -r "$STYLE_FILE" ]; then
     local s
     s="$(head -1 "$STYLE_FILE" 2>/dev/null)"
-    case "$s" in full|minimal|pulse) style="$s" ;; esac
+    case "$s" in full|minimal|pulse|island|pills) style="$s" ;; esac
   fi
   [ -f "$STATE" ] || return 0
   while IFS='=' read -r k v; do
@@ -125,6 +125,14 @@ spawn_waybar() {
       if [ -f "$WB_DIR/config-pulse.jsonc" ] && [ -f "$WB_DIR/style-pulse.css" ]; then
         cfg="$WB_DIR/config-pulse.jsonc"; css="$WB_DIR/style-pulse.css"
       fi ;;
+    island)
+      if [ -f "$WB_DIR/config-island.jsonc" ] && [ -f "$WB_DIR/style-island.css" ]; then
+        cfg="$WB_DIR/config-island.jsonc"; css="$WB_DIR/style-island.css"
+      fi ;;
+    pills)
+      if [ -f "$WB_DIR/config-pills.jsonc" ] && [ -f "$WB_DIR/style-pills.css" ]; then
+        cfg="$WB_DIR/config-pills.jsonc"; css="$WB_DIR/style-pills.css"
+      fi ;;
   esac
   # 9>&- keeps the state lock out of Waybar's inherited descriptors.
   if [ -f "$cfg" ] && [ -f "$css" ]; then
@@ -178,8 +186,8 @@ restart_bar() {
 
 set_style() {
   case "${1:-}" in
-    full|minimal|pulse) style="$1" ;;
-    *) echo "usage: ryu-bar style full|minimal|pulse|toggle|menu" >&2; return 2 ;;
+    full|minimal|pulse|island|pills) style="$1" ;;
+    *) echo "usage: ryu-bar style full|minimal|pulse|island|pills|toggle|menu" >&2; return 2 ;;
   esac
   write_style
   restart_bar
@@ -190,6 +198,8 @@ toggle_style() {
   case "$style" in
     full) set_style minimal ;;
     minimal) set_style pulse ;;
+    pulse) set_style island ;;
+    island) set_style pills ;;
     *) set_style full ;;
   esac
 }
@@ -255,17 +265,19 @@ menu_bar() {
 }
 
 style_menu() {
-  local cur row pick opts f m p
+  local cur row pick opts f m p pi pl
   load; cur="$style"
-  case "$cur" in minimal) row=1 ;; pulse) row=2 ;; *) row=0 ;; esac
-  f="○"; m="○"; p="○"
-  case "$cur" in full) f="●" ;; minimal) m="●" ;; pulse) p="●" ;; esac
-  opts="${f}  full — full-width flat glass bar"$'\n'"${m}  minimal — floating centred glass island"$'\n'"${p}  pulse — split glass capsules · live CPU + clock"$'\n'
+  case "$cur" in minimal) row=1 ;; pulse) row=2 ;; island) row=3 ;; pills) row=4 ;; *) row=0 ;; esac
+  f="○"; m="○"; p="○"; pi="○"; pl="○"
+  case "$cur" in full) f="●" ;; minimal) m="●" ;; pulse) p="●" ;; island) pi="●" ;; pills) pl="●" ;; esac
+  opts="${f}  full — full-width flat glass bar"$'\n'"${m}  minimal — floating centred glass island"$'\n'"${p}  pulse — split glass capsules · live CPU + clock"$'\n'"${pi}  island — floating dynamic-island pill · dot workspaces + big clock"$'\n'"${pl}  pills — unixporn floating capsules · workspace rail + nested chips"$'\n'
   pick="$(printf '%s' "$opts" | rofi -dmenu -i -no-custom -theme "$HOME/.config/rofi/ryu.rasi" -p "bar style" -selected-row "$row")" || exit 0
   [ -n "$pick" ] || exit 0
   case "$pick" in
     *pulse*) pick=pulse ;;
     *minimal*) pick=minimal ;;
+    *pills*) pick=pills ;;
+    *island*) pick=island ;;
     *full*) pick=full ;;
     *) exit 0 ;;
   esac
@@ -293,5 +305,5 @@ case "${1:-status}" in
     esac ;;
   menu)    menu_bar ;;
   status)  load; printf 'waybar=%s style=%s mode=%s fullscreen=%s idle=%s hidden=%s\n' "${pid:-?}" "$style" "$mode" "$fullscreen" "$idle" "$hidden" ;;
-  *) echo "usage: ryu-bar idle|active|watch|toggle|mode [auto|always|hidden]|style [full|minimal|pulse|toggle|menu]|start|restart|reload|menu|status" >&2; exit 2 ;;
+  *) echo "usage: ryu-bar idle|active|watch|toggle|mode [auto|always|hidden]|style [full|minimal|pulse|island|pills|toggle|menu]|start|restart|reload|menu|status" >&2; exit 2 ;;
 esac

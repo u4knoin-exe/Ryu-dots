@@ -5,17 +5,16 @@ Files here are symlinked into ~/.config/ryu-tui by theme/apply.sh.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
 import re
 import select
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unicodedata
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -253,6 +252,7 @@ class RawTerminal:
         self.fd = -1
         self.saved = None
         self._buf = bytearray()
+        self.sent_images: set[int] = set()
 
     def __enter__(self):
         import termios
@@ -269,7 +269,9 @@ class RawTerminal:
 
     def __exit__(self, *exc):
         try:
-            sys.stdout.write((MOUSE_OFF if self.mouse else "") + RESET + CURSOR_SHOW + ALT_OFF)
+            cleanup = kitty_delete_escape(self.sent_images) if self.sent_images else ""
+            self.sent_images.clear()
+            sys.stdout.write(cleanup + (MOUSE_OFF if self.mouse else "") + RESET + CURSOR_SHOW + ALT_OFF)
             sys.stdout.flush()
         except Exception:
             pass
@@ -463,6 +465,11 @@ class Frame:
         self.row_bg: list[str] | None = list(row_bg[:h]) if row_bg else None
         self.cell_bg: list[list[str | None]] | None = None
         self.parts: list[list[tuple[int, str]]] = [[] for _ in range(h)]
+        self.images: list[tuple[int, str]] = []
+
+    def add_image(self, image_id: int, transmit: str) -> None:
+        """Queue a kitty image upload; flush() emits it once before the next frame."""
+        self.images.append((image_id, transmit))
 
     def fill_rect(self, row: int, col: int, w: int, h: int, color: str) -> None:
         """Paint a background colour rectangle behind subsequent text."""
@@ -599,7 +606,17 @@ class Frame:
 
     def flush(self, term: "RawTerminal") -> None:
         lines = self.compose()
-        term.write(SYNC_ON + "".join(move(i + 1, 1) + line for i, line in enumerate(lines)) + SYNC_OFF)
+        prelude = ""
+        if self.images:
+            sent = getattr(term, "sent_images", None)
+            if sent is None:
+                sent = set()
+                setattr(term, "sent_images", sent)
+            for image_id, transmit in self.images:
+                if image_id not in sent:
+                    prelude += transmit
+                    sent.add(image_id)
+        term.write(SYNC_ON + prelude + "".join(move(i + 1, 1) + line for i, line in enumerate(lines)) + SYNC_OFF)
 
 
 # 5x7 block digits used by ryu-saver and the board's countdown mode.
@@ -683,6 +700,188 @@ def render_image_ansi(path: str | os.PathLike, width: int, height: int) -> list[
             parts.append(fg(px[top_base + col]) + bg(px[bot_base + col]) + "▀")
         rows.append("".join(parts) + RESET)
     return rows
+
+
+# --- Kitty graphics protocol: crisp images via Unicode placeholders --------------------
+
+KITTY_PLACEHOLDER = "\U0010EEEE"
+# Combining diacritics from kitty's rowcolumn-diacritics.txt; list index = row / column.
+KITTY_DIACRITICS = tuple(chr(int(h, 16)) for h in (
+    "0305 030D 030E 0310 0312 033D 033E 033F 0346 034A 034B 034C "
+    "0350 0351 0352 0357 035B 0363 0364 0365 0366 0367 0368 0369 "
+    "036A 036B 036C 036D 036E 036F 0483 0484 0485 0486 0487 0592 "
+    "0593 0594 0595 0597 0598 0599 059C 059D 059E 059F 05A0 05A1 "
+    "05A8 05A9 05AB 05AC 05AF 05C4 0610 0611 0612 0613 0614 0615 "
+    "0616 0617 0657 0658 0659 065A 065B 065D 065E 06D6 06D7 06D8 "
+    "06D9 06DA 06DB 06DC 06DF 06E0 06E1 06E2 06E4 06E7 06E8 06EB "
+    "06EC 0730 0732 0733 0735 0736 073A 073D 073F 0740 0741 0743 "
+    "0745 0747 0749 074A 07EB 07EC 07ED 07EE 07EF 07F0 07F1 07F3 "
+    "0816 0817 0818 0819 081B 081C 081D 081E 081F 0820 0821 0822 "
+    "0823 0825 0826 0827 0829 082A 082B 082C 082D 0951 0953 0954 "
+    "0F82 0F83 0F86 0F87 135D 135E 135F 17DD 193A 1A17 1A75 1A76 "
+    "1A77 1A78 1A79 1A7A 1A7B 1A7C 1B6B 1B6D 1B6E 1B6F 1B70 1B71 "
+    "1B72 1B73 1CD0 1CD1 1CD2 1CDA 1CDB 1CE0 1DC0 1DC1 1DC3 1DC4 "
+    "1DC5 1DC6 1DC7 1DC8 1DC9 1DCB 1DCC 1DD1 1DD2 1DD3 1DD4 1DD5 "
+    "1DD6 1DD7 1DD8 1DD9 1DDA 1DDB 1DDC 1DDD 1DDE 1DDF 1DE0 1DE1 "
+    "1DE2 1DE3 1DE4 1DE5 1DE6 1DFE 20D0 20D1 20D4 20D5 20D6 20D7 "
+    "20DB 20DC 20E1 20E7 20E9 20F0 2CEF 2CF0 2CF1 2DE0 2DE1 2DE2 "
+    "2DE3 2DE4 2DE5 2DE6 2DE7 2DE8 2DE9 2DEA 2DEB 2DEC 2DED 2DEE "
+    "2DEF 2DF0 2DF1 2DF2 2DF3 2DF4 2DF5 2DF6 2DF7 2DF8 2DF9 2DFA "
+    "2DFB 2DFC 2DFD 2DFE 2DFF A66F A67C A67D A6F0 A6F1 A8E0 A8E1 "
+    "A8E2 A8E3 A8E4 A8E5 A8E6 A8E7 A8E8 A8E9 A8EA A8EB A8EC A8ED "
+    "A8EE A8EF A8F0 A8F1 AAB0 AAB2 AAB3 AAB7 AAB8 AABE AABF AAC1 "
+    "FE20 FE21 FE22 FE23 FE24 FE25 FE26 10A0F 10A38 1D185 1D186 1D187 "
+    "1D188 1D189 1D1AA 1D1AB 1D1AC 1D1AD 1D242 1D243 1D244 "
+).split())
+KITTY_CELL_PX_W = 20
+KITTY_CELL_PX_H = 40
+_KITTY_IDS: dict[tuple[str, int, int, int], int] = {}
+_KITTY_NEXT_ID = 1
+_KITTY_LOCK = threading.Lock()
+
+
+def kitty_graphics_enabled() -> bool:
+    """True when the terminal speaks kitty graphics with Unicode placeholders."""
+    mode = os.environ.get("RYU_GRAPHICS", "").strip().lower()
+    if mode in ("1", "kitty", "on", "true", "yes"):
+        return True
+    if mode in ("0", "off", "none", "false", "no", "half-block", "halfblocks"):
+        return False
+    if os.environ.get("KITTY_WINDOW_ID") or os.environ.get("KITTY_PID"):
+        return True
+    return os.environ.get("TERM", "").startswith("xterm-kitty")
+
+
+def kitty_image_id(key: tuple) -> int:
+    global _KITTY_NEXT_ID
+    with _KITTY_LOCK:
+        found = _KITTY_IDS.get(key)
+        if found is None:
+            found = _KITTY_NEXT_ID
+            _KITTY_NEXT_ID += 1
+            if _KITTY_NEXT_ID > 0xFFFFFF:
+                _KITTY_NEXT_ID = 1
+            _KITTY_IDS[key] = found
+        return found
+
+
+def render_image_png(path: str | os.PathLike, cols: int, rows: int) -> bytes | None:
+    """Render an image as a PNG matching a cols x rows terminal-cell rectangle."""
+    im = imagemagick()
+    if not im or cols < 1 or rows < 1:
+        return None
+    p = Path(path)
+    if not p.is_file():
+        return None
+    target = f"{cols * KITTY_CELL_PX_W}x{rows * KITTY_CELL_PX_H}"
+    try:
+        res = subprocess.run(
+            [im, str(p) + "[0]", "-auto-orient", "-resize", target + "^", "-gravity", "center",
+             "-extent", target, "-strip", "png:-"],
+            capture_output=True, timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if res.returncode != 0 or not res.stdout.startswith(b"\x89PNG\r\n\x1a\n"):
+        return None
+    return res.stdout
+
+
+def kitty_transmit_escape(image_id: int, png: bytes, cols: int, rows: int) -> str:
+    """Transmit a PNG and register its virtual placement for Unicode placeholders."""
+    payload = base64.b64encode(png).decode("ascii")
+    chunks = [payload[i:i + 4096] for i in range(0, len(payload), 4096)] or [""]
+    out: list[str] = []
+    for idx, chunk in enumerate(chunks):
+        more = 1 if idx < len(chunks) - 1 else 0
+        if idx == 0:
+            keys = f"a=T,f=100,U=1,i={image_id},c={cols},r={rows},q=2,m={more}"
+        else:
+            keys = f"m={more}"
+        out.append(f"{ESC}_G{keys};{chunk}{ESC}\\")
+    return "".join(out)
+
+
+def kitty_placeholder_rows(image_id: int, cols: int, rows: int) -> list[str]:
+    """Rows of U+10EEEE placeholder cells with row/column diacritics and truecolor id."""
+    if cols < 1 or rows < 1 or cols > len(KITTY_DIACRITICS) or rows > len(KITTY_DIACRITICS):
+        return []
+    image_id &= 0xFFFFFF
+    fg_seq = f"{ESC}[38;2;{(image_id >> 16) & 0xFF};{(image_id >> 8) & 0xFF};{image_id & 0xFF}m"
+    out: list[str] = []
+    for r in range(rows):
+        row_d = KITTY_DIACRITICS[r]
+        cells = "".join(KITTY_PLACEHOLDER + row_d + KITTY_DIACRITICS[c] for c in range(cols))
+        out.append(fg_seq + cells + RESET)
+    return out
+
+
+def kitty_image_entry(path: str | os.PathLike, cols: int, rows: int) -> tuple[int, str] | None:
+    """Return (image_id, transmit escape) for a source image at cols x rows, or None."""
+    p = Path(path)
+    try:
+        st = p.stat()
+    except OSError:
+        return None
+    key = (str(p), st.st_mtime_ns, cols, rows)
+    image_id = kitty_image_id(key)
+    png = render_image_png(p, cols, rows)
+    if png is None:
+        return None
+    return image_id, kitty_transmit_escape(image_id, png, cols, rows)
+
+
+def kitty_delete_escape(image_ids) -> str:
+    """Free kitty image data for the given IDs (used when leaving an overlay)."""
+    return "".join(f"{ESC}_Ga=d,d=I,i={int(i)},q=2{ESC}\\" for i in sorted(set(image_ids)))
+
+
+def draw_art_tile(f: Frame, pal: dict, row: int, col: int, art_w: int, art_h: int,
+                  src: str | os.PathLike | None, cache: dict) -> None:
+    """Draw album art with kitty placeholders (crisp) or half-blocks, plus a fallback tile."""
+    if art_w <= 0 or art_h <= 0:
+        return
+    lines = None
+    entry = None
+    if src:
+        try:
+            st = Path(src).stat()
+            key = (str(src), st.st_mtime_ns, art_w, art_h)
+        except OSError:
+            key = None
+        if key is not None:
+            if cache.get("key") == key:
+                lines = cache.get("lines")
+                entry = cache.get("kitty")
+            else:
+                entry = None
+                lines = None
+                if kitty_graphics_enabled():
+                    entry = kitty_image_entry(src, art_w, art_h)
+                if entry is None:
+                    lines = render_image_ansi(src, art_w, art_h)
+                cache.clear()
+                cache.update({"key": key, "lines": lines, "kitty": entry})
+    if entry:
+        image_id, transmit = entry
+        f.add_image(image_id, transmit)
+        for i, line in enumerate(kitty_placeholder_rows(image_id, art_w, art_h)[:art_h]):
+            f.put(row + i, col, line, art_w)
+        return
+    if lines:
+        for i, line in enumerate(lines[:art_h]):
+            f.put(row + i, col, line, art_w)
+        return
+    note_row = row + art_h // 2
+    for i in range(art_h):
+        color = mix_hex(pal["surface"], pal["overlay"], i / max(1, art_h - 1))
+        if row + i == note_row:
+            left = max(0, (art_w - 2) // 2)
+            right = max(0, art_w - left - 2)
+            txt = (" " * left + "♪" + " " * right)[:art_w]
+            f.put(row + i, col, paint(txt, pal["accent"], color, bold=True), art_w)
+        else:
+            f.put(row + i, col, paint(" " * art_w, None, color), art_w)
 
 
 def resolve_art(url: str, cache_dir: str | os.PathLike, timeout: int = 5) -> Path | None:

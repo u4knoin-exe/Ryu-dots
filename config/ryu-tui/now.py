@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """ryu-now: full-window glass now-playing overlay.
 
-Album art (half-block truecolor), big progress, synced lyrics (LRCLIB, cached,
-fetched in the background) and a live cava spectrum. Launch from ryu-now.
+Album art (crisp kitty images, half-block fallback), big progress, synced lyrics
+(LRCLIB, cached, fetched in the background) and a live cava spectrum. Launch from ryu-now.
 """
 from __future__ import annotations
 
@@ -155,30 +155,7 @@ def draw_frame(f: C.Frame, pal: dict, w: int, h: int, title: str) -> None:
 
 def draw_art(f: C.Frame, row: int, col: int, art_w: int, art_h: int, src: Path | None,
              cache: dict, pal: dict) -> None:
-    lines = None
-    if src and src.is_file():
-        key = (str(src), art_w, art_h, src.stat().st_mtime)
-        if cache.get("key") == key:
-            lines = cache.get("lines")
-        else:
-            lines = C.render_image_ansi(src, art_w, art_h)
-            cache["key"] = key
-            cache["lines"] = lines
-    if lines:
-        for i, line in enumerate(lines[:art_h]):
-            f.put(row + i, col, line, art_w)
-        return
-    # placeholder gradient tile with a centred note
-    note_row = row + art_h // 2
-    for i in range(art_h):
-        color = C.mix_hex(pal["surface"], pal["overlay"], i / max(1, art_h - 1))
-        if row + i == note_row:
-            left = (art_w - 2) // 2
-            right = art_w - left - 2
-            txt = " " * left + "♪" + " " * (max(0, right) + 2)
-            f.put(row + i, col, C.paint(txt[:art_w], pal["accent"], color, bold=True), art_w)
-        else:
-            f.put(row + i, col, C.paint(" " * art_w, None, color), art_w)
+    C.draw_art_tile(f, pal, row, col, art_w, art_h, src, cache)
 
 
 def cava_bars(values: list[float], n: int) -> list[float]:
@@ -202,8 +179,7 @@ def render(term: C.RawTerminal, pal: dict, meta: dict | None, meta_at: float, ca
     f = C.Frame(w, h)
     draw_frame(f, pal, w, h, "ryu · now playing")
     if w < 30 or h < 12:
-        lines = f.compose()
-        term.write(C.SYNC_ON + "".join(C.move(i + 1, 1) + line for i, line in enumerate(lines)) + C.SYNC_OFF)
+        f.flush(term)
         return
 
     x0 = 3
@@ -250,8 +226,7 @@ def render(term: C.RawTerminal, pal: dict, meta: dict | None, meta_at: float, ca
         f.put_plain(content_top + 1, x0, "Nothing playing", pal["fg"], bold=True)
         f.put_plain(content_top + 3, x0, "Start a player (Spotify, YouTube Music, mpv, …) and this view wakes up.", pal["muted"])
         f.put_plain(content_top + 4, x0, "Album art, synced lyrics and the cava spectrum appear here.", pal["accent_dim"])
-        lines = f.compose()
-        term.write(C.SYNC_ON + "".join(C.move(i + 1, 1) + line for i, line in enumerate(lines)) + C.SYNC_OFF)
+        f.flush(term)
         return
 
     playing = meta.get("status") == "Playing"
@@ -313,8 +288,7 @@ def render(term: C.RawTerminal, pal: dict, meta: dict | None, meta_at: float, ca
     ry = max(ry + 1, info_top + 5)
     if ry > content_bottom - 2:
         # extremely short terminal: just show the bar if it fits
-        lines = f.compose()
-        term.write(C.SYNC_ON + "".join(C.move(i + 1, 1) + line for i, line in enumerate(lines)) + C.SYNC_OFF)
+        f.flush(term)
         return
     if length > 0:
         f.put(ry, info_x, C.progress_bar(frac, info_w, pal["accent"], pal["accent_dim"], "█", "░"), info_w)
@@ -366,8 +340,7 @@ def render(term: C.RawTerminal, pal: dict, meta: dict | None, meta_at: float, ca
             msg = "looking up lyrics…" if not attempted else "no lyrics found"
             f.put_plain(area_top, info_x, msg, pal["accent_dim"])
 
-    lines = f.compose()
-    term.write(C.SYNC_ON + "".join(C.move(i + 1, 1) + line for i, line in enumerate(lines)) + C.SYNC_OFF)
+    f.flush(term)
 
 
 def main() -> int:

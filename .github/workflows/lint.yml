@@ -28,8 +28,11 @@ jobs:
         run: |
           bash tests/test_profile_schedule.sh
           bash tests/test_wall.sh
+          bash tests/test_adaptive.sh
           bash tests/test_doctor.sh
+          bash tests/test_clip.sh
           bash tests/test_bar_extras.sh
+          bash tests/test_idle.sh
           bash tests/test_cli_help.sh
           bash tests/test_theme_contrast.sh
   installer-dry-run:

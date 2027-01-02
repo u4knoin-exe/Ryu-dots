@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal modern GTK4 wallpaper picker for ryu-wall.
+"""Fast GTK4 wallpaper picker for ryu-wall.
 
 Reads the wallpaper list from ryu-wall, renders a clean thumbnail grid with
 search + All/Images/Videos/Favorites tabs, and prints one action line on exit:
@@ -7,6 +7,9 @@ search + All/Images/Videos/Favorites tabs, and prints one action line on exit:
     sort<TAB>compat|name
     palette
     auto
+Thumbnails are loaded lazily as cards scroll into view, and missing ones are
+generated in the background by ryu-wall, so opening the picker never waits on
+image decoding or cache generation.
 Exit code 2 means GTK4 could not start (ryu-wall falls back to rofi).
 """
 from __future__ import annotations
@@ -19,12 +22,13 @@ import sys
 from pathlib import Path
 
 try:
-    import cairo
     import gi
 
     gi.require_version("Gtk", "4.0")
     gi.require_version("Gdk", "4.0")
-    from gi.repository import Gdk, Gio, GLib, Gtk, Pango
+    gi.require_version("Graphene", "1.0")
+    gi.require_version("Gsk", "4.0")
+    from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk, Pango
 except Exception as exc:  # pragma: no cover - fallback path
     print(f"wallpicker: GTK4 unavailable: {exc}", file=sys.stderr)
     sys.exit(2)
@@ -34,6 +38,8 @@ STATIC_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 GIF_EXTS = {".gif"}
 THUMB_W, THUMB_H = 320, 180
 MAX_CONTENT_W = 1800
+THUMB_POLL_INTERVAL_MS = 500
+THUMB_POLL_LIMIT = 600
 
 
 def parse_args(argv: list[str]) -> dict:
@@ -105,47 +111,85 @@ def key_of(path: str) -> str:
     return k
 
 
-def surface_texture(surf: "cairo.ImageSurface") -> "Gdk.Texture":
-    surf.flush()
-    fmt = (Gdk.MemoryFormat.B8G8R8A8_PREMULTIPLIED if sys.byteorder == "little"
-           else Gdk.MemoryFormat.A8R8G8B8_PREMULTIPLIED)
-    data = GLib.Bytes.new(surf.get_data())
-    return Gdk.MemoryTexture.new(surf.get_width(), surf.get_height(), fmt, data, surf.get_stride())
-
-
-def rounded_thumb(thumb: str, bg: str) -> "Gdk.Texture":
-    """Load a cached 480x300 thumbnail, crop the swatch strip, scale to 16:9, round corners."""
+def load_texture(thumb: str) -> "Gdk.Texture | None":
+    """Decode one cached thumbnail, or return None if it is missing/unreadable."""
     try:
-        src = cairo.ImageSurface.create_from_png(thumb)
-        sw, sh = src.get_width(), max(1, src.get_height() - 30)
-        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, THUMB_W, THUMB_H)
-        cr = cairo.Context(surf)
-        radius = 11.0
-        w, h = THUMB_W, THUMB_H
-        cr.new_sub_path()
-        cr.arc(w - radius, radius, radius, -1.5708, 0)
-        cr.arc(w - radius, h - radius, radius, 0, 1.5708)
-        cr.arc(radius, h - radius, radius, 1.5708, 3.1416)
-        cr.arc(radius, radius, radius, 3.1416, 4.7124)
-        cr.close_path()
-        cr.clip()
-        cr.scale(w / sw, h / sh)
-        cr.set_source_surface(src, 0, 0)
-        cr.get_source().set_filter(cairo.FILTER_GOOD)
-        cr.paint()
-        return surface_texture(surf)
+        if os.path.getsize(thumb) <= 0:
+            return None
+        return Gdk.Texture.new_from_filename(thumb)
     except Exception:
-        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, THUMB_W, THUMB_H)
-        cr = cairo.Context(surf)
-        r, g, b = hex_rgb(bg)
-        cr.set_source_rgb(r / 255, g / 255, b / 255)
-        cr.paint()
-        return surface_texture(surf)
+        return None
+
+
+def texture_window(count: int, columns: int, row_height: float, row_spacing: float,
+                   top: float, page: float, overscan_rows: int = 1) -> tuple[int, int]:
+    """Index slice [start, end) of cards near the visible scroll viewport.
+
+    Cards are laid out in a uniform grid (FlowBox homogeneous rows), so the
+    visible range is pure arithmetic and needs no per-card bounds queries.
+    """
+    if count <= 0 or columns <= 0 or page <= 0:
+        return 0, 0
+    if row_height <= 0:
+        return 0, min(count, columns * 3)
+    stride = row_height + max(0.0, row_spacing)
+    margin = max(0.0, row_height) * max(0, overscan_rows)
+    first_row = max(0, int((top - margin) // stride))
+    last_row = max(first_row, int((top + page + margin) // stride))
+    start = min(count, first_row * columns)
+    end = min(count, (last_row + 1) * columns)
+    if end <= start:
+        end = min(count, start + columns)
+    return start, end
+
+
+class RoundedThumb(Gtk.Widget):
+    """Lightweight image widget: rounded corners, cover crop, no cairo round-trip."""
+
+    __gtype_name__ = "RyuWallRoundedThumb"
+
+    def __init__(self, bg: str):
+        super().__init__()
+        self.texture: Gdk.Texture | None = None
+        self.bg = Gdk.RGBA()
+        if not self.bg.parse(bg):
+            self.bg.parse("#141414")
+        self.set_hexpand(True)
+        self.set_size_request(THUMB_W, THUMB_H)
+        self.add_css_class("thumb")
+
+    def set_texture(self, texture: Gdk.Texture) -> None:
+        self.texture = texture
+        self.queue_draw()
+
+    def do_snapshot(self, snapshot: Gtk.Snapshot) -> None:  # pragma: no cover - needs a display
+        w = self.get_width()
+        h = self.get_height()
+        if w <= 0 or h <= 0:
+            return
+        rect = Graphene.Rect()
+        rect.init(0, 0, w, h)
+        clip = Gsk.RoundedRect()
+        clip.init_from_rect(rect, 11.0)
+        snapshot.push_rounded_clip(clip)
+        snapshot.append_color(self.bg, rect)
+        tex = self.texture
+        if tex is not None:
+            tw, th = tex.get_width(), tex.get_height()
+            if tw > 0 and th > 0:
+                # The cached composite is 16:9 art on top plus a 30px swatch strip.
+                crop_h = min(th, max(1, round(tw * 9 / 16)))
+                scale = max(w / tw, h / crop_h)
+                dw, dh = tw * scale, th * scale
+                bounds = Graphene.Rect()
+                bounds.init((w - dw) / 2.0, (h - crop_h * scale) / 2.0, dw, dh)
+                snapshot.append_scaled_texture(tex, Gsk.ScalingFilter.TRILINEAR, bounds)
+        snapshot.pop()
 
 
 class Card:
     __slots__ = ("path", "rel", "title", "category", "kind", "thumb", "current", "fav", "search",
-                 "child", "box", "star")
+                 "child", "box", "star", "texture", "thumb_widget")
 
     def __init__(self, path: str, wall_dir: str, cache: str, current: str, fav: bool):
         self.path = path
@@ -175,6 +219,8 @@ class Card:
         self.child: Gtk.FlowBoxChild | None = None
         self.box: Gtk.Box | None = None
         self.star: Gtk.Label | None = None
+        self.texture: Gdk.Texture | None = None
+        self.thumb_widget: RoundedThumb | None = None
 
 
 class WallPicker:
@@ -203,14 +249,20 @@ class WallPicker:
         self.query = ""
         self.selected: Card | None = None
         self.columns = 5
-        self.win: Gtk.ApplicationWindow | None = None
+        self.win: Gtk.Window | None = None
         self.root: Gtk.Box | None = None
         self.subtitle: Gtk.Label | None = None
         self.search: Gtk.SearchEntry | None = None
         self.flow: Gtk.FlowBox | None = None
+        self.scroller: Gtk.ScrolledWindow | None = None
         self.empty: Gtk.Label | None = None
         self.buttons: dict[str, Gtk.Button] = {}
         self.card_by_child: dict[Gtk.FlowBoxChild, Card] = {}
+        self._shown_cards: list[Card] = []
+        self._tex_idle_id = 0
+        self._thumb_poll_id = 0
+        self._thumb_poll_tries = 0
+        self._thumb_poll_key: tuple | None = None
 
     def _load_favs(self) -> set[str]:
         try:
@@ -354,8 +406,8 @@ class WallPicker:
         """
 
     # ---- widget building ----
-    def build(self) -> Gtk.ApplicationWindow:
-        win = Gtk.ApplicationWindow(application=self.app)
+    def build(self) -> Gtk.Window:
+        win = Gtk.Window()
         win.set_title("Wallpapers")
         win.set_decorated(False)
         win.set_default_size(1240, 780)
@@ -419,6 +471,9 @@ class WallPicker:
         scroller.set_vexpand(True)
         scroller.set_hexpand(True)
         self.scroller = scroller
+        vadj = scroller.get_vadjustment()
+        vadj.connect("value-changed", self._on_scroll_changed)
+        vadj.connect("changed", self._on_scroll_changed)
         self.flow = Gtk.FlowBox()
         self.flow.set_selection_mode(Gtk.SelectionMode.NONE)
         self.flow.set_homogeneous(True)
@@ -457,6 +512,10 @@ class WallPicker:
         for card in self.cards:
             self._add_card(card)
         self.flow.set_filter_func(self._filter_func)
+        self._shown_cards = self.visible_cards()
+        # Warm only the first screenful; the rest load lazily as they scroll in.
+        for card in self._shown_cards[:9]:
+            self._ensure_texture(card)
 
         key = Gtk.EventControllerKey()
         key.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -464,6 +523,7 @@ class WallPicker:
         win.add_controller(key)
 
         win.connect("map", self._on_map)
+        win.connect("close-request", self._on_close_request)
         return win
 
     def _add_card(self, card: Card) -> None:
@@ -476,13 +536,8 @@ class WallPicker:
 
         overlay = Gtk.Overlay()
         overlay.set_hexpand(True)
-        pic = Gtk.Picture()
-        pic.set_paintable(rounded_thumb(card.thumb, self.bg))
-        pic.set_size_request(THUMB_W, THUMB_H)
-        pic.set_hexpand(True)
-        pic.set_can_shrink(True)
-        pic.set_content_fit(Gtk.ContentFit.COVER)
-        overlay.set_child(pic)
+        thumb = RoundedThumb(self.bg)
+        overlay.set_child(thumb)
 
         badges = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
         badges.set_halign(Gtk.Align.START)
@@ -533,7 +588,10 @@ class WallPicker:
         card.child = child
         card.box = box
         card.star = star
+        card.thumb_widget = thumb
         self.card_by_child[child] = card
+        if card.texture is not None:
+            thumb.set_texture(card.texture)
 
         click = Gtk.GestureClick()
         click.set_button(0)
@@ -543,6 +601,10 @@ class WallPicker:
     # ---- UI updates ----
     def _on_map(self, *_args) -> None:
         GLib.idle_add(self._after_map)
+
+    def _on_close_request(self, *_args) -> bool:
+        self.app.quit()
+        return False
 
     def _after_map(self) -> bool:
         self._update_layout()
@@ -554,6 +616,7 @@ class WallPicker:
         self.search.grab_focus()
         if self.selected is not None:
             self.select_card(self.selected, scroll=True, align="start")
+        self._schedule_visible_textures()
         return False
 
     def _update_layout(self) -> None:
@@ -573,6 +636,81 @@ class WallPicker:
         self.root.set_margin_start(side)
         self.root.set_margin_end(side)
 
+    # ---- lazy thumbnail loading ----
+    def _ensure_texture(self, card: Card) -> bool:
+        if card.texture is not None:
+            return True
+        tex = load_texture(card.thumb)
+        if tex is None:
+            return False
+        card.texture = tex
+        if card.thumb_widget is not None:
+            card.thumb_widget.set_texture(tex)
+        return True
+
+    def _on_scroll_changed(self, _adj) -> None:
+        self._schedule_visible_textures()
+
+    def _schedule_visible_textures(self) -> None:
+        if self._tex_idle_id:
+            return
+        self._tex_idle_id = GLib.idle_add(self._idle_visible_textures)
+
+    def _idle_visible_textures(self) -> bool:
+        self._tex_idle_id = 0
+        self._update_visible_textures()
+        return False
+
+    def _update_visible_textures(self) -> None:
+        if self.scroller is None or self.flow is None:
+            return
+        shown = self._shown_cards or self.visible_cards()
+        if not shown:
+            return
+        adj = self.scroller.get_vadjustment()
+        top = adj.get_value()
+        page = adj.get_page_size()
+        cell_h = 0
+        for card in shown:
+            if card.child is not None:
+                cell_h = card.child.get_height()
+                if cell_h > 0:
+                    break
+        start, end = texture_window(
+            len(shown), self.columns, cell_h, self.flow.get_row_spacing(), top, page
+        )
+        targets = shown[start:end] if end > start else shown[: max(9, self.columns * 2)]
+        key = (self.filter, self.query, start, end, len(shown), tuple(c.path for c in targets))
+        if key != self._thumb_poll_key:
+            # New viewport/filter: give its missing thumbnails a fresh poll budget.
+            self._thumb_poll_key = key
+            self._thumb_poll_tries = 0
+            if self._thumb_poll_id:
+                GLib.source_remove(self._thumb_poll_id)
+                self._thumb_poll_id = 0
+        missing = 0
+        for card in targets:
+            if not self._ensure_texture(card):
+                missing += 1
+        if missing:
+            self._schedule_thumb_poll()
+        else:
+            self._thumb_poll_tries = 0
+            if self._thumb_poll_id:
+                GLib.source_remove(self._thumb_poll_id)
+                self._thumb_poll_id = 0
+
+    def _schedule_thumb_poll(self) -> None:
+        if self._thumb_poll_id or self._thumb_poll_tries >= THUMB_POLL_LIMIT:
+            return
+        self._thumb_poll_tries += 1
+        self._thumb_poll_id = GLib.timeout_add(THUMB_POLL_INTERVAL_MS, self._poll_missing_thumbs)
+
+    def _poll_missing_thumbs(self) -> bool:
+        self._thumb_poll_id = 0
+        self._update_visible_textures()
+        return False
+
     def _refresh_ui(self) -> None:
         for key, btn in self.buttons.items():
             btn.set_label(self.filter_label(key))
@@ -581,6 +719,7 @@ class WallPicker:
             else:
                 btn.remove_css_class("active")
         visible = self.visible_cards()
+        self._shown_cards = visible
         total = len(self.cards)
         sort_label = "compat order" if self.sort_mode == "compat" else "name order"
         if self.subtitle is not None:
@@ -613,6 +752,7 @@ class WallPicker:
                 for c in self.cards:
                     if c.box is not None:
                         c.box.remove_css_class("active")
+        self._schedule_visible_textures()
 
     def _filter_func(self, child: Gtk.FlowBoxChild) -> bool:
         card = self.card_by_child.get(child)
@@ -788,26 +928,39 @@ class WallPicker:
         return False
 
 
+class PickerApp:
+    """Minimal app handle for WallPicker; plain Gtk.Window avoids Gtk.Application startup cost."""
+
+    def __init__(self) -> None:
+        self.loop = GLib.MainLoop()
+
+    def quit(self) -> None:
+        if self.loop.is_running():
+            self.loop.quit()
+
+
 def main() -> int:
     opts = parse_args(sys.argv[1:])
     if not opts["repo"] or not opts["wall_dir"] or not opts["cache"]:
         print("wallpicker: missing required arguments", file=sys.stderr)
         return 2
-    app = Gtk.Application(application_id="ryu.wall", flags=Gio.ApplicationFlags.NON_UNIQUE)
-    picker_holder: dict[str, WallPicker] = {}
-
-    def on_activate(application: Gtk.Application) -> None:
-        picker = WallPicker(opts, application)
-        picker_holder["picker"] = picker
-        win = picker.build()
-        win.present()
-
-    app.connect("activate", on_activate)
-    status = app.run(None)
-    picker = picker_holder.get("picker")
-    if picker and picker.action:
+    # Wayland app_id/class used by Hyprland's floating rule.
+    GLib.set_prgname("ryu.wall")
+    try:
+        if not Gtk.init_check():
+            print("wallpicker: GTK4 display unavailable", file=sys.stderr)
+            return 2
+    except Exception as exc:  # pragma: no cover - fallback path
+        print(f"wallpicker: GTK4 unavailable: {exc}", file=sys.stderr)
+        return 2
+    app = PickerApp()
+    picker = WallPicker(opts, app)
+    win = picker.build()
+    win.present()
+    app.loop.run()
+    if picker.action:
         print("\t".join(picker.action))
-    return int(status or 0)
+    return 0
 
 
 if __name__ == "__main__":

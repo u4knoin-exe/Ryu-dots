@@ -1,4 +1,4 @@
-#compdef ryu-anim ryu-bar ryu-bench ryu-board ryu-cava ryu-center ryu-doctor ryu-keys ryu-layout ryu-lock ryu-media ryu-now ryu-osd ryu-palette ryu-perf ryu-power ryu-profile ryu-pulse ryu-qylock ryu-rec ryu-saver ryu-schedule ryu-sddm ryu-session ryu-shader ryu-shot ryu-snapshot ryu-spicetify ryu-splash ryu-status ryu-theme ryu-update ryu-waifu ryu-wall ryu-weather ryu-ws ryu-ws-events nightlight wifi-menu
+#compdef ryu-anim ryu-bar ryu-bench ryu-board ryu-cava ryu-center ryu-clip ryu-doctor ryu-keys ryu-layout ryu-lock ryu-media ryu-now ryu-osd ryu-palette ryu-perf ryu-power ryu-profile ryu-pulse ryu-qylock ryu-rec ryu-saver ryu-schedule ryu-sddm ryu-session ryu-shader ryu-shot ryu-snapshot ryu-spicetify ryu-splash ryu-status ryu-theme ryu-update ryu-waifu ryu-wall ryu-weather ryu-ws ryu-ws-events nightlight wifi-menu
 
 _ryu_themes() {
   local -a themes
@@ -46,7 +46,7 @@ _ryu() {
       if (( CURRENT == 2 )); then
         _values 'command' idle active watch toggle mode style menu start restart reload status
       elif [[ "${words[2]}" == style ]]; then
-        _values 'style' full minimal pulse toggle menu
+        _values 'style' full minimal pulse island pills toggle menu
       elif [[ "${words[2]}" == mode ]]; then
         _values 'mode' auto always hidden
       elif [[ "${words[2]}" == menu ]]; then
@@ -154,6 +154,12 @@ _ryu() {
         _values 'option' --pick --random --fetch --generate --gen --set --list --current --preview
       elif [[ "${words[2]}" == --set ]]; then
         _files
+      fi ;;
+    ryu-clip)
+      if (( CURRENT == 2 )); then
+        _values 'action' pick list clear delete status --list --clear --delete --status --help
+      elif [[ "${words[2]}" == delete || "${words[2]}" == --delete ]]; then
+        _values 'entry' ${(f)"$(cliphist list 2>/dev/null | cut -f1)"}
       fi ;;
     ryu-shot)
       _arguments '1:preview:(desktop launcher wallpaper lock board pulse picker)' '2:delay:' ;;

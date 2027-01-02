@@ -42,6 +42,8 @@ bar_style_files_ok() {
   case "$style" in
     minimal) cfg="config-minimal.jsonc"; css="style-minimal.css" ;;
     pulse)   cfg="config-pulse.jsonc"; css="style-pulse.css" ;;
+    island)    cfg="config-island.jsonc"; css="style-island.css" ;;
+    pills)     cfg="config-pills.jsonc"; css="style-pills.css" ;;
   esac
   [ -f "$HOME/.config/waybar/$cfg" ] && [ -f "$HOME/.config/waybar/$css" ]
 }
@@ -126,6 +128,10 @@ fix_all() {
       setsid "$HOME/.local/bin/ryu-bar" watch >/dev/null 2>&1 &
       echo "  started bar listener"; did=1
     fi
+    if ! pgrep -f '[w]l-paste --watch cliphist' >/dev/null && command -v wl-paste >/dev/null 2>&1 && command -v cliphist >/dev/null 2>&1; then
+      setsid wl-paste --watch cliphist store >/dev/null 2>&1 &
+      echo "  started clipboard watcher"; did=1
+    fi
     cur="$(cat "$HOME/.cache/ryu-wall/current" 2>/dev/null || true)"
     wc="$(wall_media_files | wc -l)"
     if { [ -z "$cur" ] || [ ! -f "$cur" ]; } && [ "$wc" -gt 0 ]; then
@@ -138,7 +144,7 @@ fix_all() {
 }
 
 section "commands"
-for c in Hyprland hyprctl hyprlock hypridle hyprsunset waybar kitty rofi dunst grim slurp wl-copy cliphist playerctl brightnessctl wpctl nmcli notify-send thunar python3; do
+for c in Hyprland hyprctl hyprlock hypridle hyprsunset waybar kitty rofi dunst grim slurp wl-copy wl-paste cliphist playerctl brightnessctl wpctl nmcli notify-send thunar python3; do
   if command -v "$c" >/dev/null 2>&1 || command -v "${c,,}" >/dev/null 2>&1; then ok "$c"; else fail "$c missing"; fi
 done
 for c in socat satty wf-recorder hyprpicker starship fastfetch cava ffmpeg mpvpaper glslangValidator plymouth-set-default-theme; do
@@ -184,6 +190,7 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
     fail "workspace listener not running (needs socat): bar workspace numbers will not update"
   fi
   if pgrep -f '[r]yu-bar watch' >/dev/null; then ok "bar auto-hide listener running"; else fail "bar auto-hide listener not running (start it with: setsid ryu-bar watch)"; fi
+  if pgrep -f '[w]l-paste --watch cliphist' >/dev/null; then ok "clipboard history watcher running"; else meh "clipboard history watcher not running (Super+V will show stale history; run ryu-doctor --fix)"; fi
   pgrep -f hyprpolkitagent >/dev/null && ok "polkit agent" || meh "polkit agent not running (admin prompts will fail)"
 fi
 

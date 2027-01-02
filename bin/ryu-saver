@@ -8,7 +8,7 @@
 #   ryu-saver status          on | off
 #   ryu-saver current         current scene, or off
 #   ryu-saver idle            used by hypridle: start unless a fullscreen app is open
-# Hypridle starts it at 2.5 min idle; the lock listener at 10 min still fires and
+# Hypridle starts it at 1.5 min idle; the lock listener fires at 2 min and
 # ryu-lock closes the saver before locking.
 case "${1:-}" in
   -h|--help|help)

@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# ryu-clip: themed clipboard history picker (Super+V), backed by cliphist + wl-clipboard.
+#   ryu-clip              pick an entry: Enter copy, Ctrl+Del delete, Ctrl+Shift+Del clear
+#   ryu-clip --list       print the raw cliphist list
+#   ryu-clip --clear      wipe the clipboard history
+#   ryu-clip --delete ID  delete one entry by its cliphist id
+#   ryu-clip --status     print how many entries are stored
+set -uo pipefail
+
+usage() { awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"; }
+notify() {
+  [ "${RYU_NO_NOTIFY:-0}" = 1 ] && return 0
+  command -v notify-send >/dev/null 2>&1 || return 0
+  notify-send "clipboard" "$1" 2>/dev/null || true
+}
+
+action="pick"
+arg=""
+case "${1:-}" in
+  -h|--help|help) usage; exit 0 ;;
+  ""|pick)        action="pick" ;;
+  -l|--list|list) action="list" ;;
+  -c|--clear|clear|wipe) action="clear" ;;
+  -d|--delete|delete|rm)
+    action="delete"
+    arg="${2:-}"
+    [ -n "$arg" ] || { echo "ryu-clip: delete needs an entry id" >&2; exit 2; } ;;
+  -s|--status|status|count) action="status" ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+command -v cliphist >/dev/null 2>&1 || { echo "ryu-clip: cliphist is not installed" >&2; exit 1; }
+
+case "$action" in
+  list)
+    cliphist list
+    exit $? ;;
+  status)
+    n="$(cliphist list 2>/dev/null | wc -l | tr -d ' ')"
+    printf '%s\n' "${n:-0}"
+    exit 0 ;;
+  clear)
+    if cliphist wipe >/dev/null 2>&1; then
+      notify "history cleared"
+      echo "clipboard history cleared"
+    else
+      echo "ryu-clip: could not clear history" >&2
+      exit 1
+    fi
+    exit 0 ;;
+  delete)
+    if [[ "$arg" == *$'\t'* ]]; then
+      line="$arg"
+    else
+      line="$(cliphist list 2>/dev/null | awk -F'\t' -v id="$arg" '$1==id { print; exit }')"
+    fi
+    [ -n "$line" ] || { echo "ryu-clip: no entry with id $arg" >&2; exit 1; }
+    printf '%s\n' "$line" | cliphist delete >/dev/null 2>&1 || { echo "ryu-clip: could not delete entry $arg" >&2; exit 1; }
+    echo "deleted"
+    exit 0 ;;
+esac
+
+# cliphist list -> "<id>\t<preview>"; binary previews look like "[[ binary data 68 B png 1x1 ]]"
+binary_mime() {
+  local preview="$1" fmt=""
+  [[ "$preview" == "[["*" ]]"* ]] || return 1
+  read -r _ _ _ _ _ fmt _ <<< "$preview"
+  case "$fmt" in
+    png|PNG)           printf '%s' "image/png" ;;
+    jpg|jpeg|JPG|JPEG) printf '%s' "image/jpeg" ;;
+    gif|GIF)           printf '%s' "image/gif" ;;
+    webp|WEBP)         printf '%s' "image/webp" ;;
+    bmp|BMP)           printf '%s' "image/bmp" ;;
+    svg|SVG)           printf '%s' "image/svg+xml" ;;
+    *)                 return 1 ;;
+  esac
+}
+
+copy_entry() {
+  local line="$1" preview="$1" mime=""
+  preview="${line#*$'\t'}"
+  if mime="$(binary_mime "$preview")"; then
+    printf '%s\n' "$line" | cliphist decode | wl-copy --type "$mime"
+  else
+    printf '%s\n' "$line" | cliphist decode | wl-copy
+  fi
+}
+
+# rofi shows only the preview column; depending on rofi version it returns either the
+# full "<id>\t<preview>" line or just the preview, so resolve both back to a full entry.
+resolve_line() {
+  local want="$1" e
+  [ -n "$want" ] || return 1
+  if [[ "$want" =~ ^[0-9]+$'\t' ]]; then
+    printf '%s' "$want"
+    return 0
+  fi
+  for e in "${entries[@]}"; do
+    if [ "${e#*$'\t'}" = "$want" ] || [ "${e%%$'\t'*}" = "$want" ]; then
+      printf '%s' "$e"
+      return 0
+    fi
+  done
+  return 1
+}
+
+pick_entry() {
+  local rofi="${RYU_CLIP_ROFI:-rofi}"
+  local theme="$HOME/.config/rofi/ryu.rasi"
+  command -v "$rofi" >/dev/null 2>&1 || { notify "rofi is required"; exit 1; }
+  command -v wl-copy >/dev/null 2>&1 || { notify "wl-clipboard is required"; exit 1; }
+
+  local -a entries=() raw=() rofi_args=()
+  local out="" rc=0 line=""
+  rofi_args=(-dmenu -i -no-custom -p clipboard
+    -mesg "Enter copy · Ctrl+Del delete · Ctrl+Shift+Del clear"
+    -display-columns 2 -display-column-separator $'\t'
+    -kb-custom-1 "Control+Delete" -kb-custom-2 "Control+Shift+Delete")
+  if [ -f "$theme" ]; then
+    rofi_args+=(-theme "$theme" -theme-str 'window {width: 620px;} listview {lines: 12;}')
+  fi
+
+  while :; do
+    mapfile -t raw < <(cliphist list 2>/dev/null)
+    entries=()
+    for line in "${raw[@]}"; do
+      [ -n "$line" ] && entries+=("$line")
+    done
+    if [ "${#entries[@]}" -eq 0 ]; then
+      notify "clipboard history is empty"
+      return 0
+    fi
+
+    out="$(printf '%s\n' "${entries[@]}" | "$rofi" "${rofi_args[@]}")"
+    rc=$?
+    case "$rc" in
+      0)
+        line="$(resolve_line "$out")" || { notify "nothing selected"; return 0; }
+        if copy_entry "$line"; then return 0; fi
+        notify "could not copy entry"
+        return 1 ;;
+      10)
+        line="$(resolve_line "$out")" || continue
+        printf '%s\n' "$line" | cliphist delete >/dev/null 2>&1 || { notify "could not delete entry"; return 1; } ;;
+      11)
+        cliphist wipe >/dev/null 2>&1 || { notify "could not clear history"; return 1; }
+        notify "history cleared"
+        return 0 ;;
+      *)
+        return 0 ;;
+    esac
+  done
+}
+
+pick_entry

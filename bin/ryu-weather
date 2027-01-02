@@ -35,6 +35,7 @@ if [ -r "$PAL" ]; then
 fi
 
 python3 - "$CACHE" "$CITY" "$MAX_AGE" "$NO_FETCH" "$accent" "$fg" "$muted" "$REFRESH" <<'PY'
+import datetime
 import json
 import os
 import subprocess
@@ -95,6 +96,29 @@ def fetch():
         "lon": wttr_text(area.get("longitude")),
         "forecast": [],
     }
+    # Three-day outlook for the board and the Quickshell island: wd, max/min
+    # temperature, midday description and rain chance (percent).
+    forecast = []
+    for day in (raw.get("weather") or [])[:3]:
+        if not isinstance(day, dict):
+            continue
+        date_str = str(day.get("date", ""))
+        try:
+            wd = datetime.datetime.strptime(date_str, "%Y-%m-%d").strftime("%a")[:3]
+        except ValueError:
+            wd = date_str[5:10] if len(date_str) >= 10 else "—"
+        hourly = day.get("hourly") or []
+        pick = hourly[4] if len(hourly) > 4 and isinstance(hourly[4], dict) else (
+            hourly[0] if hourly and isinstance(hourly[0], dict) else {})
+        forecast.append({
+            "date": date_str,
+            "wd": wd,
+            "max": str(day.get("maxtempC", "?")),
+            "min": str(day.get("mintempC", "?")),
+            "desc": wttr_text(pick.get("weatherDesc")) or "—",
+            "rain": str(pick.get("chanceofrain", "0")),
+        })
+    data["forecast"] = forecast
     try:
         parent = os.path.dirname(cache_path)
         if parent:

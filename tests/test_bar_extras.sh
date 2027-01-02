@@ -172,3 +172,60 @@ assert "ryu-status layout cycle" in lang["on-click"], lang
 assert lang["on-click-right"].endswith("ryu-center"), lang
 PY
 echo "status/pulse config OK"
+
+# Island bar wiring: compact floating top-centre pill, dot workspaces / clock / compact status
+python3 - "$ROOT/config/waybar/config-island.jsonc" <<'PY'
+import json, sys
+island = json.load(open(sys.argv[1], encoding="utf-8"))
+assert island["position"] == "top", island
+assert island["width"] == 960, island
+assert island["height"] == 42, island
+assert island["margin"] == "8 0 0 0", island
+assert island["modules-left"] == [f"custom/ws{i}" for i in range(1, 10)] + ["clock"], island["modules-left"]
+assert island["modules-center"] == [], island["modules-center"]
+assert island["modules-right"] == ["custom/media", "custom/weather", "custom/activity", "hyprland/language", "custom/dnd", "custom/night", "network", "wireplumber", "battery", "tray"], island["modules-right"]
+assert "tray" in island, island
+assert island["wireplumber"]["format"] == "󰕾", island["wireplumber"]
+assert island["battery"]["format"] == "󰁹", island["battery"]
+assert "hyprland/window" not in island, island
+assert island["clock"]["on-click"].endswith("ryu-board")
+assert "ryu-board" in island["custom/weather"]["on-click"]
+PY
+python3 - "$ROOT/config/waybar/style-island.css.tpl" <<'PY'
+import sys
+css = open(sys.argv[1], encoding="utf-8").read()
+assert "#language {" in css and "min-width: 34px;" in css, "island language badge can collapse"
+assert "border-radius: 21px;" in css and "min-height: 28px;" in css, "island module sizing regressed"
+PY
+echo "island config OK"
+
+# Pills bar wiring: floating capsules, workspace rail, accent clock+date, nested status chips
+python3 - "$ROOT/config/waybar/config-pills.jsonc" <<'PY'
+import json, sys
+pills = json.load(open(sys.argv[1], encoding="utf-8"))
+assert pills["layer"] == "top" and pills["position"] == "top", pills
+assert pills["height"] == 38, pills
+assert pills["margin"] == "8 16 0 16", pills
+assert pills["modules-left"] == ["group/ws", "hyprland/window"], pills["modules-left"]
+assert pills["modules-center"] == ["group/clockbox", "custom/media"], pills["modules-center"]
+assert pills["modules-right"] == ["custom/weather", "custom/activity", "group/status"], pills["modules-right"]
+assert pills["group/ws"]["modules"] == [f"custom/ws{i}" for i in range(1, 10)], pills["group/ws"]
+assert pills["group/clockbox"]["modules"] == ["clock", "clock#date"], pills["group/clockbox"]
+assert pills["group/status"]["modules"] == ["hyprland/language", "custom/dnd", "custom/night", "network", "wireplumber", "tray", "battery"], pills["group/status"]
+assert pills["custom/media"]["exec"].endswith("ryu-media --compact"), pills["custom/media"]
+assert pills["custom/media"]["hide-empty-text"] is True, pills["custom/media"]
+w = pills["custom/weather"]
+assert w["signal"] == 10 and "ryu-weather --refresh" in w["on-click-middle"] and "RTMIN+10" in w["on-click-middle"], w
+assert w["on-click"].endswith("ryu-board") and w["on-click-right"].endswith("ryu-center"), w
+lang = pills["hyprland/language"]
+assert "ryu-status layout cycle" in lang["on-click"] and lang["on-click-right"].endswith("ryu-center"), lang
+assert pills["clock"]["format"] == "{:%H:%M}" and "clock#date" in pills, pills["clock"]
+PY
+python3 - "$ROOT/config/waybar/style-pills.css.tpl" <<'PY'
+import sys
+css = open(sys.argv[1], encoding="utf-8").read()
+assert "#language {" in css and "min-width: 34px;" in css, "pills language badge can collapse"
+assert "alpha(@surface, 0.84)" in css and "alpha(@accent, 0.16)" in css, "pills capsules should use adaptive palette tint"
+assert "linear-gradient(135deg, @accent, @accent2)" in css, "accent pills should follow the adaptive palette"
+PY
+echo "pills config OK"

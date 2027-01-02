@@ -41,6 +41,7 @@ REPO="$(cd "$(dirname "$SELF")/.." && pwd)"
 CACHE="$HOME/.cache/ryu-wall"
 THUMBS="$CACHE/thumbs-v2"
 META="$CACHE/meta-v2"
+THUMB_FORMAT="$THUMBS/.8bit"
 AUTO="$CACHE/auto"
 PIDF="$CACHE/auto.pid"
 SORT_FILE="$CACHE/sort"
@@ -67,6 +68,8 @@ ensure_daemon() { awww query >/dev/null 2>&1 || { (setsid awww-daemon >/dev/null
 # remember the wallpaper under the active palette so ryu-theme can restore it later
 record_theme() {
   local theme
+  # adaptive palettes are regenerated from this wallpaper; keep each custom palette tied to its own image
+  [ "$(sed -n 's/^adaptive=//p' "$PALETTE" 2>/dev/null | head -1)" = wall ] && return 0
   theme="$(sed -n 's/^theme=//p' "$PALETTE" 2>/dev/null | head -1)"
   [ -n "$theme" ] || return 0
   mkdir -p "$CACHE/themes"
@@ -382,7 +385,8 @@ thumb_of() {
 # Runs inside parallel workers (exported through xargs).
 build_one() {
   local f="$1" work="" src="$1" pal="" colors=()
-  local key thumb meta tmp
+  local key thumb meta tmp meta_tmp
+  local pid="${BASHPID:-$$}"
   key_of "$f"
   key="$KEY"
   thumb="$THUMBS/$key.png"
@@ -402,21 +406,22 @@ build_one() {
     if [ -n "$IM" ] && [ -f "$src" ]; then
       pal="$("$REPO/bin/ryu-palette" "$src" dark 2>/dev/null)" || pal=""
     fi
+    meta_tmp="$meta.ryu-tmp.$pid"
     if [ -n "$pal" ]; then
       {
         printf 'ok=1\n'
         printf '%s\n' "$pal" | grep -E '^(accent|accent2|bg|surface|fg|muted|accent_dim|overlay)='
-      } > "$meta.ryu-tmp" && mv -f "$meta.ryu-tmp" "$meta"
+      } > "$meta_tmp" && mv -f "$meta_tmp" "$meta"
     else
       # fallback: just the dominant colours so the strip still renders
-      printf 'ok=0\n' > "$meta.ryu-tmp" && mv -f "$meta.ryu-tmp" "$meta"
+      printf 'ok=0\n' > "$meta_tmp" && mv -f "$meta_tmp" "$meta"
     fi
   fi
   if [ "$need_thumb" = 1 ] && [ -n "$IM" ] && [ -f "$src" ]; then
     # shellcheck disable=SC1090
     [ -s "$meta" ] && . "$meta" 2>/dev/null || true
     colors=("${accent:-d4d4d4}" "${accent2:-ffffff}" "${bg:-0a0a0a}" "${surface:-141414}" "${fg:-e8e8e8}" "${muted:-7a7a7a}")
-    tmp="$thumb.ryu-tmp.png"
+    tmp="$thumb.ryu-tmp.$pid.png"
     local thumb_src="$f"
     if is_video "$f"; then
       thumb_src="$src"
@@ -426,13 +431,105 @@ build_one() {
     "$IM" \( "$thumb_src" -auto-orient -thumbnail 480x270^ -gravity center -extent 480x270 \) \
       \( -size 80x30 "xc:#${colors[0]}" -size 80x30 "xc:#${colors[1]}" -size 80x30 "xc:#${colors[2]}" \
          -size 80x30 "xc:#${colors[3]}" -size 80x30 "xc:#${colors[4]}" -size 80x30 "xc:#${colors[5]}" +append \) \
-      -append "$tmp" 2>/dev/null || cp "$src" "$tmp"
+      -append -strip -depth 8 "PNG24:$tmp" 2>/dev/null || cp "$src" "$tmp"
     [ -s "$tmp" ] && mv -f "$tmp" "$thumb"
   fi
   [ -n "$work" ] && rm -rf "$work"
   return 0
 }
-export -f is_video is_gif key_of build_one
+build_todo_sync() {
+  [ "${#todo[@]}" -gt 0 ] && [ -n "$IM" ] || return 0
+  local jobs
+  jobs="$(nproc 2>/dev/null || echo 4)"
+  printf '%s\0' "${todo[@]}" | xargs -0 -P"$jobs" -n1 bash -c 'build_one "$1"' _
+}
+build_todo_list() {
+  local jobs="$1" list="$2"
+  xargs -0 -P"$jobs" -n1 bash -c 'build_one "$1"' _ < "$list"
+  rm -f "$list"
+}
+# Older caches stored 16-bit PNGs (~540KB each). Re-encode them in place to 8-bit
+# (~80KB) once; atomic rename keeps a picker reading the old file safe.
+convert_thumb_8bit() {
+  local f="$1" tmp="$1.ryu-tmp.${BASHPID:-$$}.png"
+  "$IM" "$f" -strip -depth 8 "PNG24:$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+  [ -s "$tmp" ] || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$f"
+}
+upgrade_thumbs_list() {
+  local jobs="$1" list="$2" marker="$3"
+  if xargs -0 -P"$jobs" -n1 bash -c 'convert_thumb_8bit "$1"' _ < "$list"; then
+    : > "$marker"
+  fi
+  rm -f "$list"
+}
+upgrade_thumbs_sync() {
+  [ -f "$THUMB_FORMAT" ] && return 0
+  [ -n "$IM" ] || return 0
+  local jobs list
+  jobs="$(nproc 2>/dev/null || echo 4)"
+  if ! compgen -G "$THUMBS/*.png" >/dev/null; then
+    : > "$THUMB_FORMAT"
+    return 0
+  fi
+  list="$(mktemp "$CACHE/.upgrade-thumbs.XXXXXX")" || return 0
+  printf '%s\0' "$THUMBS"/*.png > "$list" || { rm -f "$list"; return 0; }
+  upgrade_thumbs_list "$jobs" "$list" "$THUMB_FORMAT"
+}
+BG_UPGRADE_LIST=""
+BG_BUILD_LIST=""
+start_upgrade_thumbs_bg() {
+  [ -f "$THUMB_FORMAT" ] && return 0
+  [ -n "$IM" ] || return 0
+  local jobs list
+  jobs="$(nproc 2>/dev/null || echo 4)"
+  if ! compgen -G "$THUMBS/*.png" >/dev/null; then
+    : > "$THUMB_FORMAT"
+    return 0
+  fi
+  list="$(mktemp "$CACHE/.upgrade-thumbs.XXXXXX")" || return 0
+  printf '%s\0' "$THUMBS"/*.png > "$list" || { rm -f "$list"; return 0; }
+  BG_UPGRADE_LIST="$list"
+  setsid -f bash -c 'upgrade_thumbs_list "$1" "$2" "$3"' _ "$jobs" "$list" "$THUMB_FORMAT" \
+    >/dev/null 2>&1 < /dev/null || { rm -f "$list"; BG_UPGRADE_LIST=""; }
+}
+export -f is_video is_gif key_of build_one build_todo_list convert_thumb_8bit upgrade_thumbs_list
+
+native_picker_available() {
+  [ "$STRIP_LAYOUT" != 1 ] || return 1
+  [ "${RYU_WALL_PICKER:-native}" != rofi ] || return 1
+  [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] || return 1
+  command -v python3 >/dev/null 2>&1 || return 1
+  [ -f "$TUI" ] || return 1
+  return 0
+}
+
+start_build_todo_bg() {
+  [ "${#todo[@]}" -gt 0 ] && [ -n "$IM" ] || return 0
+  local jobs list
+  jobs="$(nproc 2>/dev/null || echo 4)"
+  list="$(mktemp "$CACHE/.build-todo.XXXXXX")" || return 0
+  printf '%s\0' "${todo[@]}" > "$list" || { rm -f "$list"; return 0; }
+  BG_BUILD_LIST="$list"
+  # Detach so the picker opens immediately while missing thumbnails render.
+  setsid -f bash -c 'build_todo_list "$1" "$2"' _ "$jobs" "$list" >/dev/null 2>&1 < /dev/null \
+    || { rm -f "$list"; BG_BUILD_LIST=""; }
+}
+# Background jobs unlink their todo list when done. If the native picker fails
+# and we fall back to rofi, wait for them (bounded) so icons are ready.
+wait_bg_lists() {
+  local list tries
+  for list in "$BG_UPGRADE_LIST" "$BG_BUILD_LIST"; do
+    [ -n "$list" ] || continue
+    tries=0
+    while [ -f "$list" ] && [ "$tries" -lt 600 ]; do
+      sleep 0.05
+      tries=$((tries + 1))
+    done
+  done
+  BG_UPGRADE_LIST=""
+  BG_BUILD_LIST=""
+}
 
 todo=()
 for f in "${all_files[@]}"; do
@@ -441,13 +538,19 @@ for f in "${all_files[@]}"; do
     todo+=("$f")
   fi
 done
-if [ ${#todo[@]} -gt 0 ]; then
-  if [ -n "$IM" ]; then
-    jobs="$(nproc 2>/dev/null || echo 4)"
-    printf '%s\0' "${todo[@]}" | xargs -0 -P"$jobs" -n1 bash -c 'build_one "$1"' _
-  fi
+if [ "$CACHE_ONLY" = 1 ]; then
+  upgrade_thumbs_sync
+  build_todo_sync
+  echo "thumbnails ready ($n images, $(sort_mode) sort)"
+  exit 0
 fi
-[ "$CACHE_ONLY" = 1 ] && { echo "thumbnails ready ($n images, $(sort_mode) sort)"; exit 0; }
+if native_picker_available; then
+  start_upgrade_thumbs_bg
+  start_build_todo_bg
+else
+  upgrade_thumbs_sync
+  build_todo_sync
+fi
 
 # ---- sort displayed wallpapers: compatible with active palette, or by name ----
 if [ "$(sort_mode)" = compat ] && command -v python3 >/dev/null 2>&1; then
@@ -530,11 +633,7 @@ entries() {
 }
 
 run_native_picker() {
-  [ "$STRIP_LAYOUT" != 1 ] || return 2
-  [ "${RYU_WALL_PICKER:-native}" != rofi ] || return 2
-  [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] || return 2
-  command -v python3 >/dev/null 2>&1 || return 2
-  [ -f "$TUI" ] || return 2
+  native_picker_available || return 2
   local filter_init="$FILTER" out="" rc=0 act="" arg=""
   if [ "$FAV_ONLY" = 1 ] && [ "$filter_init" = all ]; then filter_init=fav; fi
   local pargs=(--repo "$REPO" --wall-dir "$WALL_DIR" --cache "$CACHE" --current "$cur"
@@ -560,6 +659,9 @@ if [ "${RYU_WALL_PICKER:-native}" != rofi ] && [ "$STRIP_LAYOUT" != 1 ]; then
   if [ "$native_rc" -eq 0 ]; then exit 0; fi
   # exit 2 means GTK4/python could not start: fall through to the rofi picker
   [ "$native_rc" -eq 2 ] || exit "$native_rc"
+  wait_bg_lists
+  upgrade_thumbs_sync
+  build_todo_sync
 fi
 
 # size the gallery/strip to the screen: 5 columns visible, cards fill their cells

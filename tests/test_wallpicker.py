@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import importlib.util
+import struct
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "config" / "ryu-tui" / "wallpicker.py"
@@ -16,8 +19,60 @@ wp = importlib.util.module_from_spec(spec)
 sys.modules["wallpicker"] = wp
 try:
     spec.loader.exec_module(wp)
-except SystemExit as exc:  # GTK4/cairo unavailable: skip the whole module cleanly
+except SystemExit as exc:  # GTK4 unavailable: skip the whole module cleanly
     raise unittest.SkipTest(f"wallpicker GTK4 unavailable: {exc}")
+
+
+def tiny_png() -> bytes:
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + tag + data
+                + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"\x00\x00"))
+            + chunk(b"IEND", b""))
+
+
+class FakeThumb:
+    def __init__(self) -> None:
+        self.texture = None
+
+    def set_texture(self, texture) -> None:
+        self.texture = texture
+
+
+class FakeChild:
+    def __init__(self, height: int = 244) -> None:
+        self.height = height
+
+    def get_height(self) -> int:
+        return self.height
+
+
+class FakeAdj:
+    def __init__(self) -> None:
+        self.value = 0.0
+        self.page = 630.0
+
+    def get_value(self) -> float:
+        return self.value
+
+    def get_page_size(self) -> float:
+        return self.page
+
+
+class FakeScroller:
+    def __init__(self, adj: FakeAdj) -> None:
+        self.adj = adj
+
+    def get_vadjustment(self) -> FakeAdj:
+        return self.adj
+
+
+class FakeFlow:
+    def get_row_spacing(self) -> int:
+        return 16
 
 
 class FakeApp:
@@ -69,11 +124,87 @@ class WallPickerModelTests(unittest.TestCase):
         src = MODULE.read_text(encoding="utf-8")
         self.assertNotIn(".fullscreen()", src)
         self.assertIn("set_default_size(1240, 780)", src)
-        self.assertIn('application_id="ryu.wall"', src)
+        self.assertIn('GLib.set_prgname("ryu.wall")', src)
+        self.assertIn("Gtk.Window()", src)
+        self.assertNotIn("Gtk.Application(", src)
         rules = (ROOT / "config" / "hypr" / "rules.lua").read_text(encoding="utf-8")
         self.assertIn('name = "ryu-wall"', rules)
         self.assertIn(r'class = "^ryu\\.wall$"', rules)
         self.assertIn('size = "1240 780"', rules)
+
+    def test_texture_window_covers_viewport_and_overscan(self) -> None:
+        start, end = wp.texture_window(27, 3, 250, 16, 0, 650)
+        self.assertEqual(start, 0)
+        self.assertGreaterEqual(end, 9)
+        self.assertLess(end, 27)
+        middle_start, middle_end = wp.texture_window(27, 3, 250, 16, 6 * 266, 650)
+        self.assertGreater(middle_start, 9)
+        self.assertGreater(middle_end, middle_start)
+        self.assertLessEqual(middle_end, 27)
+        self.assertEqual(wp.texture_window(0, 3, 250, 16, 0, 650), (0, 0))
+        self.assertEqual(wp.texture_window(10, 3, 250, 16, 0, 650), (0, 10))
+        self.assertEqual(wp.texture_window(20, 3, 0, 16, 0, 650), (0, 9))
+
+    def test_texture_loading_uses_gdk_and_handles_missing(self) -> None:
+        self.assertIsNone(wp.load_texture(str(self.tmp_path / "missing.png")))
+        thumb = self.tmp_path / "one.png"
+        thumb.write_bytes(tiny_png())
+        tex = wp.load_texture(str(thumb))
+        self.assertIsNotNone(tex)
+        self.assertEqual((tex.get_width(), tex.get_height()), (1, 1))
+        p = self.picker()
+        self.assertFalse(p._ensure_texture(p.cards[0]))
+        self.assertIsNone(p.cards[0].texture)
+
+        card = p.cards[0]
+        Path(card.thumb).parent.mkdir(parents=True, exist_ok=True)
+        Path(card.thumb).write_bytes(tiny_png())
+        card.thumb_widget = FakeThumb()
+        self.assertTrue(p._ensure_texture(card))
+        self.assertIsNotNone(card.texture)
+        self.assertIs(card.thumb_widget.texture, card.texture)
+        self.assertTrue(p._ensure_texture(card))  # cached, no second decode
+
+    def test_texture_poll_reschedules_and_resets_on_view_change(self) -> None:
+        p = self.picker()
+        p.columns = 3
+        for card in p.cards:
+            card.child = FakeChild(244)  # type: ignore[assignment]
+        adj = FakeAdj()
+        p.scroller = FakeScroller(adj)  # type: ignore[assignment]
+        p.flow = FakeFlow()  # type: ignore[assignment]
+        p._shown_cards = list(p.cards)
+        next_id = 0
+
+        def add_timeout(_ms, _cb):
+            nonlocal next_id
+            next_id += 1
+            return next_id
+
+        with mock.patch.object(wp, "load_texture", return_value=None), \
+                mock.patch.object(wp.GLib, "timeout_add", side_effect=add_timeout), \
+                mock.patch.object(wp.GLib, "source_remove", return_value=True) as remove:
+            p._update_visible_textures()
+            self.assertEqual(p._thumb_poll_tries, 1)
+            self.assertEqual(p._thumb_poll_id, 1)
+            # Same viewport: reuse the pending timer, keep the poll budget.
+            p._update_visible_textures()
+            self.assertEqual(p._thumb_poll_tries, 1)
+            self.assertEqual(p._thumb_poll_id, 1)
+            # Scrolling to another row resets the budget and replaces the timer.
+            adj.value = 6 * 260
+            p._update_visible_textures()
+            self.assertEqual(p._thumb_poll_tries, 1)
+            self.assertEqual(p._thumb_poll_id, 2)
+            self.assertGreater(p._thumb_poll_key[2], 0)  # type: ignore[index]
+            remove.assert_called_once_with(1)
+            # Textures arrived: cancel polling.
+            for card in p.cards:
+                card.texture = object()  # type: ignore[assignment]
+            p._update_visible_textures()
+            self.assertEqual(p._thumb_poll_tries, 0)
+            self.assertEqual(p._thumb_poll_id, 0)
+            self.assertEqual(remove.call_count, 2)
 
     def test_parse_args_and_key_collision(self) -> None:
         opts = wp.parse_args([
